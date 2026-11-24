@@ -1,0 +1,103 @@
+---
+name: Trivy Security Scan
+
+"on":
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  trivy-scan:
+    name: Scan Repository & Submit SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Cache Trivy Vulnerability DB and Layer Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/trivy
+          key: trivy-cache-${{ runner.os }}
+          restore-keys: |
+            trivy-cache-${{ runner.os }}-
+
+      - name: Run Trivy Security Scan (Table Summary)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "vuln,misconfig,secret"
+          trivy-config: trivy.yaml
+          format: "table"
+
+      - name: Run Trivy Security Scan (SARIF Report)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "vuln,misconfig,secret"
+          trivy-config: trivy.yaml
+          format: "sarif"
+          output: "trivy-results.sarif"
+          skip-setup-trivy: true
+
+      - name: Upload SARIF Report Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: trivy-sarif-report
+          path: trivy-results.sarif
+
+      - name: Generate & Submit SBOMs for Compose Stack Images
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p sboms
+          # Discover all container images across compose files
+          images=$(find . \( -name "compose.yml" -o -name "docker-compose.yml" \) \
+            -exec grep -hE '^\s*image:' {} + \
+            | awk '{print $2}' | tr -d '"' | tr -d "'" | sort -u)
+
+          echo "Found container images:"
+          echo "$images"
+
+          for img in $images; do
+            [ -z "$img" ] && continue
+            safe_name=$(echo "$img" | tr '/:' '_')
+            echo "::group::Generating SBOM for $img"
+
+            # 1. Generate CycloneDX SBOM artifact
+            trivy image --skip-db-update --format cyclonedx \
+              --output "sboms/${safe_name}.cyclonedx.json" \
+              "$img" || echo "Warning: Failed to scan $img for CycloneDX SBOM"
+
+            # 2. Generate GitHub Dependency Graph Snapshot & submit API
+            if trivy image --skip-db-update --format github \
+              --output "sboms/${safe_name}.github.json" \
+              "$img"; then
+              echo "Submitting $img snapshot to GitHub Dependency Graph API..."
+              curl -s -X POST \
+                -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/dependency-graph/snapshots" \
+                -d @"sboms/${safe_name}.github.json" || true
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Upload Compose Stack SBOMs Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: compose-stack-sboms
+          path: sboms/

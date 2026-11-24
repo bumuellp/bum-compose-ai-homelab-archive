@@ -1,0 +1,316 @@
+name: Deploy Homelab Podman (LLM)
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "homelab-podman/llm-stack/**"
+  repository_dispatch:
+    types: [agent-image-updated]
+  workflow_dispatch:
+    inputs:
+      rebuild_target:
+        description: "Select image(s) to force rebuild"
+        type: choice
+        options:
+          - "none"
+          - "llama-proxy"
+          - "openclaw"
+          - "mcpo"
+          - "vibe-trading"
+          - "all"
+        default: "none"
+      skip_deploy_tests:
+        description: "Skip deploy-script tests for this manual run"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  verify-deploy-scripts:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/run-deploy-script-tests
+
+  detect-image-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      openclaw: ${{ steps.filter.outputs.openclaw }}
+      mcpo: ${{ steps.filter.outputs.mcpo }}
+      vibe-trading: ${{ steps.filter.outputs.vibe-trading }}
+      llama-proxy: ${{ steps.filter.outputs.llama-proxy }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect Changed Image Dockerfiles
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        with:
+          base: ${{ github.event_name == 'push' && github.event.before || github.event.repository.default_branch }}
+          ref: ${{ github.sha }}
+          filters: |
+            openclaw:
+              - 'homelab-podman/llm-stack/openclaw.dockerfile'
+            mcpo:
+              - 'homelab-podman/llm-stack/mcpo.dockerfile'
+            vibe-trading:
+              - 'homelab-podman/llm-stack/vibe-trading.dockerfile'
+            llama-proxy:
+              - 'homelab-podman/llm-stack/llama-proxy.dockerfile'
+
+  build-openclaw-image:
+    needs: detect-image-changes
+    if: ${{ (github.event_name != 'workflow_dispatch' && needs.detect-image-changes.outputs.openclaw == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.rebuild_target == 'openclaw' || inputs.rebuild_target == 'all')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/build-ghcr-image
+        with:
+          context: homelab-podman/llm-stack
+          dockerfile: homelab-podman/llm-stack/openclaw.dockerfile
+          image-name: openclaw
+          repository-owner: ${{ github.repository_owner }}
+          sha: ${{ github.sha }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Trivy Vulnerability DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-cache-${{ runner.os }}
+          restore-keys: |
+            trivy-db-cache-${{ runner.os }}-
+
+      - name: Scan Built openclaw Image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          image-ref: "ghcr.io/${{ github.repository_owner }}/openclaw:${{ github.sha }}"
+          trivy-config: trivy.yaml
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+
+  build-mcpo-image:
+    needs: detect-image-changes
+    if: ${{ (github.event_name != 'workflow_dispatch' && needs.detect-image-changes.outputs.mcpo == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.rebuild_target == 'mcpo' || inputs.rebuild_target == 'all')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/build-ghcr-image
+        with:
+          context: homelab-podman/llm-stack
+          dockerfile: homelab-podman/llm-stack/mcpo.dockerfile
+          image-name: mcpo
+          repository-owner: ${{ github.repository_owner }}
+          sha: ${{ github.sha }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Trivy Vulnerability DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-cache-${{ runner.os }}
+          restore-keys: |
+            trivy-db-cache-${{ runner.os }}-
+
+      - name: Scan Built mcpo Image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          image-ref: "ghcr.io/${{ github.repository_owner }}/mcpo:${{ github.sha }}"
+          trivy-config: trivy.yaml
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+
+  build-vibe-trading-image:
+    needs: detect-image-changes
+    if: ${{ (github.event_name != 'workflow_dispatch' && needs.detect-image-changes.outputs.vibe-trading == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.rebuild_target == 'vibe-trading' || inputs.rebuild_target == 'all')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/build-ghcr-image
+        with:
+          context: homelab-podman/llm-stack
+          dockerfile: homelab-podman/llm-stack/vibe-trading.dockerfile
+          image-name: vibe-trading
+          repository-owner: ${{ github.repository_owner }}
+          sha: ${{ github.sha }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Trivy Vulnerability DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-cache-${{ runner.os }}
+          restore-keys: |
+            trivy-db-cache-${{ runner.os }}-
+
+      - name: Scan Built vibe-trading Image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          image-ref: "ghcr.io/${{ github.repository_owner }}/vibe-trading:${{ github.sha }}"
+          trivy-config: trivy.yaml
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+
+  build-llama-proxy-image:
+    needs: detect-image-changes
+    if: ${{ (github.event_name != 'workflow_dispatch' && needs.detect-image-changes.outputs.llama-proxy == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.rebuild_target == 'llama-proxy' || inputs.rebuild_target == 'all')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/build-ghcr-image
+        with:
+          context: homelab-podman/llm-stack
+          dockerfile: homelab-podman/llm-stack/llama-proxy.dockerfile
+          image-name: llama-proxy
+          repository-owner: ${{ github.repository_owner }}
+          sha: ${{ github.sha }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Trivy Vulnerability DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-cache-${{ runner.os }}
+          restore-keys: |
+            trivy-db-cache-${{ runner.os }}-
+
+      - name: Scan Built llama-proxy Image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          image-ref: "ghcr.io/${{ github.repository_owner }}/llama-proxy:${{ github.sha }}"
+          trivy-config: trivy.yaml
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+
+  deploy:
+    needs:
+      - verify-deploy-scripts
+      - detect-image-changes
+      - build-openclaw-image
+      - build-mcpo-image
+      - build-vibe-trading-image
+      - build-llama-proxy-image
+    if: |
+      always() &&
+      github.event_name != 'repository_dispatch' &&
+      (github.event_name == 'workflow_dispatch' || needs.verify-deploy-scripts.result == 'success') &&
+      (github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == true || needs.verify-deploy-scripts.result == 'success') &&
+      needs.detect-image-changes.result == 'success' &&
+      (needs.build-openclaw-image.result == 'success' || needs.build-openclaw-image.result == 'skipped') &&
+      (needs.build-mcpo-image.result == 'success' || needs.build-mcpo-image.result == 'skipped') &&
+      (needs.build-vibe-trading-image.result == 'success' || needs.build-vibe-trading-image.result == 'skipped') &&
+      (needs.build-llama-proxy-image.result == 'success' || needs.build-llama-proxy-image.result == 'skipped')
+    runs-on: [self-hosted, homelab-podman]
+    env:
+      HOMELAB_PODMAN_SSH_HOST: ${{ vars.HOMELAB_PODMAN_SSH_HOST }}
+      HOMELAB_PODMAN_SSH_PORT: ${{ vars.HOMELAB_PODMAN_SSH_PORT }}
+      HOMELAB_PODMAN_SSH_USER: ${{ secrets.HOMELAB_PODMAN_SSH_USER }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Validate Podman deploy user
+        run: |
+          test -n "$HOMELAB_PODMAN_SSH_USER"
+
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.HOMELAB_PODMAN_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_PODMAN_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_PODMAN_SSH_PORT }}
+          local-path: ./ci-deploy-scripts/ci-deploy-homelab-llm
+          remote-directory: ~/.local/bin
+          rsync-args: "-avz --chmod=F755"
+
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.HOMELAB_PODMAN_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_PODMAN_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_PODMAN_SSH_PORT }}
+          local-path: ./ci-deploy-scripts/ci-deploy-homelab-llm-agent-update
+          remote-directory: ~/.local/bin
+          rsync-args: "-avz --chmod=F755"
+
+      - name: Sync Stack Files (Config Only)
+        run: |
+          ssh -i /runner_ssh_key -p "${HOMELAB_PODMAN_SSH_PORT}" -o StrictHostKeyChecking=no "${HOMELAB_PODMAN_SSH_USER}@${HOMELAB_PODMAN_SSH_HOST}" 'set -e; base=~/.config/containers; stage="$base/llm-stack.sync"; previous="$base/llm-stack.previous"; mkdir -p "$base"; podman unshare rm -rf "$stage" "$previous" || true; mkdir -p "$stage"'
+          rsync -rlz --delete --omit-dir-times --no-perms --no-owner --no-group -e "ssh -i /runner_ssh_key -p ${HOMELAB_PODMAN_SSH_PORT} -o StrictHostKeyChecking=no" --exclude-from='./homelab-podman/llm-stack/.rsync-ignore' ./homelab-podman/llm-stack/ "${HOMELAB_PODMAN_SSH_USER}@${HOMELAB_PODMAN_SSH_HOST}":~/.config/containers/llm-stack.sync/
+          ssh -i /runner_ssh_key -p "${HOMELAB_PODMAN_SSH_PORT}" -o StrictHostKeyChecking=no "${HOMELAB_PODMAN_SSH_USER}@${HOMELAB_PODMAN_SSH_HOST}" 'set -e; base=~/.config/containers; stack="$base/llm-stack"; stage="$base/llm-stack.sync"; previous="$base/llm-stack.previous"; if [ -e "$stack" ]; then mv "$stack" "$previous"; fi; mv "$stage" "$stack"'
+
+      - uses: ./.github/actions/run-authorized-ssh-script
+        with:
+          ssh-user: ${{ env.HOMELAB_PODMAN_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_PODMAN_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_PODMAN_SSH_PORT }}
+          env-payload: ${{ secrets.HOMELAB_LLM_ENV }}
+          remote-command: GHCR_USERNAME='${{ secrets.GHCR_USERNAME }}' ~/.local/bin/ci-deploy-homelab-llm '${{ secrets.GHCR_PAT }}'
+
+  deploy-agent-update:
+    needs: [verify-deploy-scripts]
+    if: |
+      always() &&
+      github.event_name == 'repository_dispatch' &&
+      needs.verify-deploy-scripts.result == 'success'
+    runs-on: [self-hosted, homelab-podman]
+    env:
+      HOMELAB_PODMAN_SSH_HOST: ${{ vars.HOMELAB_PODMAN_SSH_HOST }}
+      HOMELAB_PODMAN_SSH_PORT: ${{ vars.HOMELAB_PODMAN_SSH_PORT }}
+      HOMELAB_PODMAN_SSH_USER: ${{ secrets.HOMELAB_PODMAN_SSH_USER }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Validate Podman deploy user
+        run: |
+          test -n "$HOMELAB_PODMAN_SSH_USER"
+
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.HOMELAB_PODMAN_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_PODMAN_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_PODMAN_SSH_PORT }}
+          local-path: ./ci-deploy-scripts/ci-deploy-homelab-llm
+          remote-directory: ~/.local/bin
+          rsync-args: "-avz --chmod=F755"
+
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.HOMELAB_PODMAN_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_PODMAN_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_PODMAN_SSH_PORT }}
+          local-path: ./ci-deploy-scripts/ci-deploy-homelab-llm-agent-update
+          remote-directory: ~/.local/bin
+          rsync-args: "-avz --chmod=F755"
+
+      - uses: ./.github/actions/run-authorized-ssh-script
+        with:
+          ssh-user: ${{ env.HOMELAB_PODMAN_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_PODMAN_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_PODMAN_SSH_PORT }}
+          remote-command: GHCR_USERNAME='${{ secrets.GHCR_USERNAME }}' ~/.local/bin/ci-deploy-homelab-llm-agent-update '${{ secrets.GHCR_PAT }}'

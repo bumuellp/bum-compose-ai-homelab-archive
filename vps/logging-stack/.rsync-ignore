@@ -1,0 +1,9 @@
+# CrowdSec runtime data & SQLite database
+crowdsec/data/
+
+# CrowdSec managed configuration directory (credentials, hub state, parsers, scenarios, etc.)
+# Repo-managed files (acquis.yaml, custom parsers) are synced separately by the deploy script.
+crowdsec/config/
+
+# Endlessh runtime log files
+endlessh-logs/

@@ -1,0 +1,14 @@
+[Unit]
+Description=Ensure ufw-docker rules for VPS proxy container
+After=network-online.target docker.service ufw.service
+Wants=network-online.target
+Requires=docker.service
+Before=vps-proxy.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'if ! command -v ufw-docker >/dev/null 2>&1; then echo "[*] ufw-docker not installed; skipping"; exit 0; fi; ufw-docker allow nginx_proxy 80/tcp || true; ufw-docker allow nginx_proxy 443/tcp || true'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

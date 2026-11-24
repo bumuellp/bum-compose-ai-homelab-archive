@@ -1,0 +1,161 @@
+#!/bin/bash
+# ci-deploy-vps-logging
+# Deploys VPS logging stack with environment injection, image pull, and service restart
+#
+# Usage: cat env.txt | sudo /usr/local/sbin/ci-deploy-vps-logging
+# Input: Environment variables via stdin (will be written to .env file)
+#
+# Operations performed:
+# 1. Copies staged files from /var/tmp/ci-deploy/vps/logging-stack into /opt/stacks/logging-stack
+# 2. Writes stdin to /opt/stacks/logging-stack/.env (secrets injection)
+# 3. Pulls latest images via docker-compose
+# 4. Restarts systemd service
+# 5. Verifies service health
+
+set -euo pipefail
+
+STACK_PATH="/opt/stacks/logging-stack"
+STAGING_PATH="/var/tmp/ci-deploy/vps/logging-stack"
+SERVICE_NAME="vps-logging.service"
+CI_DEPLOY_DEFAULTS_FILE="${CI_DEPLOY_DEFAULTS_FILE:-/etc/default/ci-deploy}"
+
+# Optional host-level defaults. Keep it root-owned and not writable by deploy users.
+if [[ -f "$CI_DEPLOY_DEFAULTS_FILE" ]]; then
+	# shellcheck disable=SC1090
+	source "$CI_DEPLOY_DEFAULTS_FILE"
+fi
+
+# Precedence: explicit env var > host defaults file > hardcoded default.
+ENABLE_CLEANUP="${ENABLE_CLEANUP:-${CI_DEPLOY_ENABLE_CLEANUP:-1}}"
+IMAGE_PRUNE_UNTIL="${IMAGE_PRUNE_UNTIL:-${CI_DEPLOY_IMAGE_PRUNE_UNTIL:-240h}}"
+CONTAINER_PRUNE_UNTIL="${CONTAINER_PRUNE_UNTIL:-${CI_DEPLOY_CONTAINER_PRUNE_UNTIL:-168h}}"
+BUILDER_PRUNE_UNTIL="${BUILDER_PRUNE_UNTIL:-${CI_DEPLOY_BUILDER_PRUNE_UNTIL:-240h}}"
+
+run_cleanup() {
+	if [[ "$ENABLE_CLEANUP" != "1" ]]; then
+		echo "[*] Cleanup skipped (ENABLE_CLEANUP=$ENABLE_CLEANUP)"
+		return 0
+	fi
+
+	echo "[*] Running safe Docker cleanup"
+	docker system df || true
+	docker image prune -f --filter "until=$IMAGE_PRUNE_UNTIL" || echo "[!] Warning: image prune failed"
+	docker builder prune -f --filter "until=$BUILDER_PRUNE_UNTIL" || echo "[!] Warning: builder prune failed"
+	docker container prune -f --filter "until=$CONTAINER_PRUNE_UNTIL" || echo "[!] Warning: container prune failed"
+	docker system df || true
+}
+
+run_cleanup_with_lock() {
+	local lock_file="/var/lock/ci-deploy-docker-cleanup.lock"
+	if command -v flock >/dev/null 2>&1; then
+		exec 9>"$lock_file"
+		if flock -n 9; then
+			run_cleanup
+		else
+			echo "[*] Cleanup lock busy, skipping cleanup"
+		fi
+	else
+		run_cleanup
+	fi
+}
+
+validate_vector_config() {
+	local vector_config="$STAGING_PATH/vector-vps.yaml"
+	if [[ ! -f "$vector_config" ]]; then
+		echo "Error: Vector config not found at $vector_config" >&2
+		exit 1
+	fi
+
+	echo "[*] Validating Vector config: $vector_config"
+	local docker_sock_arg=()
+	if [[ -S /var/run/docker.sock ]]; then
+		docker_sock_arg+=(-v /var/run/docker.sock:/var/run/docker.sock:ro)
+	fi
+
+	docker run --rm \
+		-v "$vector_config:/etc/vector/vector.yaml:ro" \
+		"${docker_sock_arg[@]}" \
+		timberio/vector:latest-debian \
+		validate --no-environment /etc/vector/vector.yaml
+}
+
+# Ensure staging directory exists
+if [[ ! -d "$STAGING_PATH" ]]; then
+	echo "Error: Staging path not found at $STAGING_PATH" >&2
+	exit 1
+fi
+
+validate_vector_config
+
+# Sync staged config into the production stack directory
+echo "[*] Syncing staged files from $STAGING_PATH to $STACK_PATH"
+mkdir -p "$STACK_PATH"
+
+if [[ -f "$STAGING_PATH/.rsync-ignore" ]]; then
+	echo "[*] Syncing updated rsync ignore rules"
+	rsync -a "$STAGING_PATH/.rsync-ignore" "$STACK_PATH/.rsync-ignore"
+fi
+
+rsync_args=(-a --delete)
+if [[ -f "$STACK_PATH/.rsync-ignore" ]]; then
+	rsync_args+=(--exclude-from="$STACK_PATH/.rsync-ignore")
+fi
+rsync "${rsync_args[@]}" "$STAGING_PATH"/ "$STACK_PATH"/
+
+# Sync repo-managed CrowdSec config files separately.
+# The main rsync excludes crowdsec/config/ entirely to protect hub-installed
+# parsers, scenarios, contexts, and credentials. This step overlays only the
+# files we manage in the repo (acquis.yaml, custom parsers) without --delete,
+# so CrowdSec's runtime state is never wiped.
+if [[ -d "$STAGING_PATH/crowdsec/config" ]]; then
+	echo "[*] Syncing repo-managed CrowdSec configuration overrides"
+	rsync -a "$STAGING_PATH/crowdsec/config/" "$STACK_PATH/crowdsec/config/"
+fi
+
+# Write environment from stdin to .env file
+echo "[*] Writing environment variables to $STACK_PATH/.env"
+cat >"$STACK_PATH/.env"
+
+# Render host crowdsec-firewall-bouncer config if template exists
+BOUNCER_TEMPLATE="$STACK_PATH/crowdsec-firewall-bouncer.yaml.template"
+BOUNCER_TARGET_DIR="${BOUNCER_TARGET_DIR:-/etc/crowdsec/bouncers}"
+BOUNCER_TARGET="$BOUNCER_TARGET_DIR/crowdsec-firewall-bouncer.yaml"
+
+if [[ -f "$BOUNCER_TEMPLATE" ]]; then
+	echo "[*] Processing host CrowdSec firewall bouncer configuration"
+	# shellcheck disable=SC1091
+	source "$STACK_PATH/.env"
+	if [[ -n "${CROWDSEC_BOUNCER_KEY_FIREWALL:-}" ]]; then
+		mkdir -p "$BOUNCER_TARGET_DIR"
+		sed "s|\${CROWDSEC_BOUNCER_KEY_FIREWALL}|$CROWDSEC_BOUNCER_KEY_FIREWALL|g" "$BOUNCER_TEMPLATE" >"$BOUNCER_TARGET"
+		chmod 600 "$BOUNCER_TARGET"
+		echo "[✓] Rendered CrowdSec firewall bouncer configuration"
+		if /bin/systemctl is-active crowdsec-firewall-bouncer >/dev/null 2>&1; then
+			echo "[*] Restarting crowdsec-firewall-bouncer service"
+			/bin/systemctl restart crowdsec-firewall-bouncer
+		fi
+	fi
+fi
+
+# Pull latest images
+echo "[*] Pulling latest images for $SERVICE_NAME"
+cd "$STACK_PATH"
+docker compose pull
+
+# Restart systemd service
+echo "[*] Restarting systemd service: $SERVICE_NAME"
+/bin/systemctl restart "$SERVICE_NAME"
+
+# Wait brief moment for service startup
+sleep 2
+
+# Verify service is active
+echo "[*] Verifying service health"
+if /bin/systemctl is-active "$SERVICE_NAME" >/dev/null 2>&1; then
+	echo "[✓] Service $SERVICE_NAME is active and healthy"
+	run_cleanup_with_lock || true
+	exit 0
+else
+	echo "[✗] Service $SERVICE_NAME failed health check" >&2
+	exit 1
+fi

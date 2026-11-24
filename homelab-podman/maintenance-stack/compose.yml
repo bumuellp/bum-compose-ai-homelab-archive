@@ -1,0 +1,28 @@
+---
+services:
+  github-runner:
+    image: docker.io/myoung34/github-runner:2.338.2-ubuntu-jammy@sha256:9944eb7fe15cff8f31ce6389a1cd39f5fb32627f56bdfa8a21fb27e56e99fa1a
+    container_name: github-runner-podman
+    restart: always
+    entrypoint:
+      - /bin/bash
+      - -c
+      - >-
+        rm -rf /actions-runner/.[!.]* /actions-runner/_diag /actions-runner/_work
+        && exec /entrypoint.sh ./bin/Runner.Listener run --startuptype service
+    environment:
+      REPO_URL: ${REPO_URL}
+      RUNNER_NAME_PREFIX: ${RUNNER_NAME_PREFIX}
+      RANDOM_RUNNER_SUFFIX: "true"
+      ACCESS_TOKEN: ${RUNNER_TOKEN}
+      RUNNER_SCOPE: repo
+      LABELS: ${RUNNER_LABELS}
+      EPHEMERAL: "1"
+      DISABLE_AUTO_UPDATE: "true"
+      ACTIONS_RUNNER_DISABLE_UPDATE: "1"
+      DOCKER_HOST: "unix:///var/run/docker.sock"
+    volumes:
+      # Maps the rootless Podman socket to the container's expected Docker socket path
+      - /run/user/1000/podman/podman.sock:/var/run/docker.sock:rw
+      # Github runner ssh key, needed for systemd restart steps
+      - ./runner_id_ed25519:/runner_ssh_key:ro,Z

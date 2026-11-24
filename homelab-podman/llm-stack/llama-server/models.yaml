@@ -1,0 +1,224 @@
+# =============================================================================
+# Homelab LLM Stack - Master Model Registry
+# This file defines all available models, speculative decoding (MTP),
+# context limits, GPU/CPU offloads, and concurrency matrices.
+#
+# During deployment, sync_models_yaml.py verifies which GGUFs exist on disk
+# and generates the active models.yaml configuration for llama-swap.
+# =============================================================================
+
+models:
+  # ---------------------------------------------------------------------------
+  # 1. Primary Coding & Daily Driver: Qwen 3.8 27B (Dense 27B, 61.7% SWE-Bench Pro)
+  #    Multi-Token Prediction (MTP) enabled for 50-75 tokens/sec generation.
+  # ---------------------------------------------------------------------------
+  qwen3.8-27b:
+    ttl: 3600
+    cmd: >
+      llama-server
+      -m /models/Qwen3.8-27B-UD-Q4_K_M.gguf
+      -md /models/MTP/mtp-Qwen3.8-27B-Q4_0.gguf
+      -c 262144
+      -ngl 99
+      -ngld 99
+      --spec-type draft-mtp
+      --spec-draft-n-max 3
+      --port ${PORT}
+      --flash-attn on
+
+  # ---------------------------------------------------------------------------
+  # 2. Secondary Specialist Coding Engine: Qwen 3 Coder Next (80B MoE / 3B Active)
+  #    70.6% SWE-Bench Verified, 256k context, ultra-fast agent execution.
+  # ---------------------------------------------------------------------------
+  qwen3-coder-next:
+    ttl: 3600
+    # Add --cpu-moe again, after bios vram pre allocation is removed
+    cmd: >
+      llama-server
+      -m /models/Qwen3-Coder-Next-Q4_K_M.gguf
+      -c 262144
+      -ngl 99
+      --port ${PORT}
+      --flash-attn on
+
+  # ---------------------------------------------------------------------------
+  # 3. Frontier Reasoning & Quant Finance: GPT-OSS 120B (117B MoE / 5.1B Active)
+  #    Near-parity with o4-mini / o1 on deep chain-of-thought math and tool use.
+  # ---------------------------------------------------------------------------
+  gpt-oss-120b:
+    ttl: 1800
+    # Add --cpu-moe again, after bios vram pre allocation is removed
+    cmd: >
+      llama-server
+      -m /models/Q4_K_M/gpt-oss-120b-Q4_K_M-00001-of-00002.gguf
+      -c 131072
+      -ngl 99
+      --port ${PORT}
+      --flash-attn on
+
+  # ---------------------------------------------------------------------------
+  # 4. Dense Multimodal / Reasoning: Gemma-4 26B (MTP Speculative Decoding)
+  # ---------------------------------------------------------------------------
+  gemma4-26b:
+    ttl: 3600
+    # Add --cpu-moe again, after bios vram pre allocation is removed
+    cmd: >
+      llama-server
+      -m /models/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf
+      -md /models/mtp-gemma-4-26B-A4B-it.gguf
+      -c 262144
+      -ngl 99
+      -ngld 99
+      --spec-type draft-mtp
+      --spec-draft-n-max 3
+      --port ${PORT}
+      --flash-attn on
+
+  # ---------------------------------------------------------------------------
+  # 5. Frontier Math & Quant Logic: DeepSeek-R1 70B (Full Q8_0)
+  # ---------------------------------------------------------------------------
+  deepseek-r1-70b:
+    ttl: 1800
+    cmd: >
+      llama-server
+      -m /models/DeepSeek-R1-Distill-Llama-70B-Q4_K_M.gguf
+      -c 131072
+      -ngl 99
+      --port ${PORT}
+      --flash-attn on
+
+  qwen3-8-flash-next:
+    ttl: 3600
+    # Add --cpu-moe again, after bios vram pre allocation is removed
+    # Reduced size from -c 262144
+    cmd: >
+      llama-server
+      -m /models/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf
+      -ctk q8_0
+      -ctv q8_0
+      -c 65536
+      -ngl 99
+      --port ${PORT}
+      --flash-attn on
+
+  # ---------------------------------------------------------------------------
+  # 6. Lightweight Fast Reasoner: DeepSeek-R1 14B (Full Q8_0)
+  # ---------------------------------------------------------------------------
+  deepseek-r1-14b:
+    ttl: 3600
+    cmd: >
+      llama-server
+      -m /models/DeepSeek-R1-Distill-Qwen-14B-Q8_0.gguf
+      -c 131072
+      -ngl 99
+      --port ${PORT}
+      --flash-attn on
+
+  # ---------------------------------------------------------------------------
+  # 7. Autonomous Agent & Terminal Heavyweight: DeepSeek-V4-Flash-0731 (284B / 13B Active)
+  #    Terminal Bench 82.7, Cybergym 76.7, DeepSWE 54.4.
+  # ---------------------------------------------------------------------------
+  # deepseek-v4-flash:
+  #   ttl: 1800
+  #   cmd: >
+  #     docker run --rm --name kt-deepseek-v4-flash
+  #     --device /dev/kfd --device /dev/dri
+  #     -v ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/llamacpp:/models:Z
+  #     -p ${PORT}:${PORT}
+  #     docker.io/approachingai/ktransformers:latest-AVX512
+  #     --model_path /models/DeepSeek-V4-Flash-0731
+  #     --gguf_path /models/DeepSeek-V4-Flash-0731
+  #     --cpu_infer 16
+  #     --port ${PORT}
+  #     --host 0.0.0.0
+
+  # ---------------------------------------------------------------------------
+  # 8. #1 Open-Source Hybrid Embedding Engine: BAAI BGE-M3 (Dense + Sparse Hybrid)
+  #    8,192 token context, multi-vector ColBERT + lexical keyword matching.
+  # ---------------------------------------------------------------------------
+  bge-m3:
+    ttl: 3600
+    cmd: >
+      llama-server
+      -m /models/bge-m3-Q8_0.gguf
+      -c 8192
+      --port ${PORT}
+      --embedding-only
+
+  # ---------------------------------------------------------------------------
+  # 9. Ultra-Lightweight 24/7 Embedding Engine: Nomic Embed Text v1.5 (~250MB VRAM)
+  #    8,192 token context, Matryoshka dimension reduction (256-768).
+  # ---------------------------------------------------------------------------
+  nomic-embed:
+    ttl: 3600
+    cmd: >
+      llama-server
+      -m /models/nomic-embed-text-v1.5.Q8_0.gguf
+      -c 8192
+      --port ${PORT}
+      --embedding-only
+
+  # ---------------------------------------------------------------------------
+  # 10. Frontier Deep Embedding Champion: Qwen3 Embedding 8B (#1 on 2026 MTEB)
+  #     32,768 token context for massive multi-chapter docs and whole repos.
+  # ---------------------------------------------------------------------------
+  qwen3-embedding-8b:
+    ttl: 1800
+    cmd: >
+      llama-server
+      -m /models/Qwen3-Embedding-8B-Q8_0.gguf
+      -c 32768
+      -ngl 99
+      --pooling last
+      --port ${PORT}
+      --embedding-only
+
+  # ---------------------------------------------------------------------------
+  # 11. High-Precision Stage-2 Reranker: BAAI BGE-Reranker-v2-M3
+  #     Cross-encoder scoring for Open WebUI / Agentic RAG (+25% accuracy).
+  # ---------------------------------------------------------------------------
+  bge-reranker-v2-m3:
+    ttl: 3600
+    cmd: >
+      llama-server
+      -m /models/bge-reranker-v2-m3-Q8_0.gguf
+      -c 8192
+      --port ${PORT}
+      --reranking
+
+matrix:
+  # Shorthand model aliases and routing rules
+  vars:
+    # Embedding & Retrieval Tiers
+    embed: bge-m3
+    embed-fast: nomic-embed
+    embed-deep: qwen3-embedding-8b
+    reranker: bge-reranker-v2-m3
+
+    # Primary Engines
+    coder: qwen3.8-27b
+    coder-specialist: qwen3-coder-next
+    reasoner: gpt-oss-120b
+    math-prover: deepseek-r1-70b
+    fast-reasoner: deepseek-r1-14b
+    # agent-heavy: deepseek-v4-flash
+    gemma: gemma4-26b
+
+    # Open WebUI / Agentic API routing aliases
+    gpt-4o: qwen3.8-27b
+    gpt-4o-mini: qwen3.8-27b
+    claude-3-5-sonnet: qwen3.8-27b
+    claude-3-7-sonnet: qwen3.8-27b
+    o1: gpt-oss-120b
+    o1-preview: deepseek-r1-70b
+    o3-mini: deepseek-r1-14b
+
+  # Concurrent execution sets (embeddings run concurrently alongside active LLM)
+  sets:
+    coding_stack: "embed & coder"
+    coding_fast_stack: "embed-fast & coder"
+    coding_specialist_stack: "embed & coder-specialist"
+    reasoning_stack: "embed & reasoner"
+    math_stack: "embed & math-prover"
+    deep_index_stack: "embed-deep & reasoner"
+    gemma_stack: "embed & gemma"

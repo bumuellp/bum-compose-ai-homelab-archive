@@ -1,0 +1,19 @@
+name: Run Deploy Script Tests
+description: Make deploy test scripts executable and run the suite.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        chmod +x ci-deploy-scripts/tests/run-tests.sh \
+          ci-deploy-scripts/tests/test-ci-deploy-vps-proxy.sh \
+          ci-deploy-scripts/tests/test-ci-deploy-vps-logging.sh \
+          ci-deploy-scripts/tests/test-ci-deploy-homelab-logging.sh \
+          ci-deploy-scripts/tests/test-ci-deploy-homelab-llm.sh \
+          ci-deploy-scripts/tests/test-ci-deploy-homelab-llm-agent-update.sh \
+          ci-deploy-scripts/tests/test-ci-update-host-foundations.sh \
+          ci-deploy-scripts/tests/test-llama-server-venv-setup.sh \
+          ci-deploy-scripts/ci-update-host-foundations \
+          homelab-podman/llm-stack/llama-server/init-venv.sh
+        ci-deploy-scripts/tests/run-tests.sh

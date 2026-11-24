@@ -1,0 +1,367 @@
+---
+name: llm-stack
+
+services:
+  # Inference engine for LLMs
+  ollama:
+    image: ollama/ollama:0.40.16-rocm@sha256:85b3c895222b1ddc9d63c40b20fc74f37a37593dcbbdfbf28910a925e43ead00
+    container_name: ollama
+    restart: always
+    devices:
+      # AMD ROCm access
+      - "/dev/kfd"
+      # GPU access
+      - "/dev/dri"
+    security_opt:
+      - label=disable
+      - seccomp=unconfined
+    group_add:
+      - "993"
+      - "44"
+    volumes:
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/ollama:/home/ubuntu/.ollama:Z
+    ports:
+      - "11434:11434"
+    environment:
+      # Keep models loaded in RAM for instant response
+      - OLLAMA_KEEP_ALIVE=24h
+      # Speed up prompt evaluation, reduce VRAM costs for context
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_MODELS=/home/ubuntu/.ollama/models
+      # AMD Strix Point APU (gfx1150) ROCm override
+      - HSA_OVERRIDE_GFX_VERSION=11.5.0
+    networks:
+      - llm_network
+    ipc: host
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+
+  # Faster Inference engine for LLMs (with on-demand container spawning support)
+  llama-proxy:
+    image: ghcr.io/<your-ghcr-user>/llama-proxy:latest@sha256:6b10ddbd0a92b832f11fd3692089fb9f6b1f5bb1938db034d1865d8f10b3af98
+    container_name: llama-proxy
+    restart: always
+    devices:
+      - "/dev/kfd"
+      - "/dev/dri"
+    security_opt:
+      - label=disable
+      - seccomp=unconfined
+    group_add:
+      - "993"
+      - "44"
+    volumes:
+      # 1. Maps your host directory to /models inside the container
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/llamacpp:/models:Z
+      # 2. Mount rootless Podman socket so llama-swap can spawn on-demand engines (e.g. ktransformers)
+      - /run/user/1000/podman/podman.sock:/var/run/docker.sock:rw
+    environment:
+      - DOCKER_HOST=unix:///var/run/docker.sock
+    ports:
+      - "5002:5002"
+    command: >
+      --listen 0.0.0.0:5002
+      --config /models/models.yaml
+    networks:
+      - llm_network
+    ipc: host
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+
+  # ComfyUI with AMD ROCm Support
+  comfyui:
+    image: docker.io/yanwk/comfyui-boot:rocm-20261104@sha256:84262f2ccf72cdd33d0a8e1487ce1668571971e539a6290f346c4da85f19b29d
+    container_name: comfyui
+    networks:
+      - llm_network
+    ports:
+      - "8188:8188"
+    devices:
+      - "/dev/kfd"
+      - "/dev/dri"
+    security_opt:
+      - label=disable
+      - seccomp=unconfined
+    group_add:
+      # video
+      - "993"
+      # renderer
+      - "44"
+    environment:
+      - CLI_ARGS=--listen 0.0.0.0
+      # AMD Strix Point APU (gfx1150) ROCm override
+      - HSA_OVERRIDE_GFX_VERSION=11.5.0
+      - PYTORCH_ROCM_ARCH=gfx1100;gfx1150
+    logging:
+      driver: k8s-file
+    tty: true
+    stdin_open: true
+    volumes:
+      # Custom folders for ComfyUI data, models, and outputs. Adjust paths as needed.
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/comfyui/output:/root/ComfyUI/output:Z
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/comfyui/models:/root/ComfyUI/models:Z
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/comfyui/custom_nodes:/root/ComfyUI/custom_nodes:Z
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/comfyui/user:/root/ComfyUI/user:Z
+    restart: unless-stopped
+    ipc: host
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+
+  # The Interface: Chat, RAG, and API Management
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.13.3@sha256:46b59158e6558eeb980bc828e0f1b30238ad24d82ed84d5e5eda1dab2a082f14
+    container_name: open-webui
+    restart: always
+    ports:
+      - "3000:8080"
+    volumes:
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/open-webui:/app/backend/data:Z
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OPENAI_API_BASE_URLS=http://llama-proxy:5002/v1
+      - OPENAI_API_KEYS=sk-homelab
+    logging:
+      driver: k8s-file
+    tty: true
+    stdin_open: true
+    networks:
+      - llm_network
+    depends_on:
+      ollama:
+        condition: service_started
+      docling:
+        condition: service_started
+      comfyui:
+        condition: service_started
+      searxng:
+        condition: service_started
+      mcpo:
+        condition: service_healthy
+
+  docling:
+    image: ghcr.io/docling-project/docling-serve-cpu:v1.38.2@sha256:7a480a1604fa3b42efeddc7db9527690d9f9bc903226136013e2bfe6b1a4dfb0
+    container_name: docling
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+    environment:
+      DOCLING_SERVER_PORT: 5001
+      DOCLING_SERVER_LOG_LEVEL: info
+    logging:
+      driver: k8s-file
+    tty: true
+    stdin_open: true
+    networks:
+      - llm_network
+
+  openclaw:
+    image: ghcr.io/<your-ghcr-user>/openclaw:latest@sha256:2f5253d12de9d83cc1243a1451a4285a5ac4daa514f3ef753cc3e768fdd093f4
+    container_name: openclaw_secure
+    ports:
+      - "18789:18789"
+    restart: unless-stopped
+
+    # Run as non-root user (defined in image, mapped via keep-id)
+    userns_mode: keep-id
+    logging:
+      driver: k8s-file
+    tty: true
+    stdin_open: true
+    networks:
+      - llm_network
+    security_opt:
+      - seccomp=unconfined
+    volumes:
+      # 1. State & Memory (Writeable) - Where OpenClaw saves its internal data
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/openclaw/data:/home/node/.openclaw:Z
+      # 2. The "Sandbox" - Where the agent does its actual work
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/openclaw/workspace:/mnt/data/workspace:Z
+      # 3. Logs
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/openclaw/logs:/var/log/openclaw:Z
+    # 4. Fast In-Memory Storage for Web Research Browsers & Code Compilers
+    tmpfs:
+      - /tmp
+      - /home/node/.cache
+
+    environment:
+      - LLM_BASE_URL=http://ollama:11434
+      - GATEWAY_TRUSTED_PROXIES=10.99.0.1
+      - OPENAI_API_KEY=${OPENAI_KEY}
+      - NODE_OPTIONS=--dns-result-order=ipv4first
+      - OPENCLAW_LOG_LEVEL=debug
+      - OPENCLAW_LOG_DIR=/var/log/openclaw
+
+  # Searchengine
+  searxng:
+    image: docker.io/searxng/searxng:2026.11.6-ac11e14c5@sha256:c750ee1d859b26d3aeae51c07f6a48c3a0bfbaa9195d71a18b258862d88c4c3c
+    container_name: searxng
+    user: "0:0"
+    networks:
+      - llm_network
+    ports:
+      - "8000:8080"
+    volumes:
+      - ./searxng:/etc/searxng:Z
+    environment:
+      - SEARXNG_SETTINGS_PATH=/etc/searxng/settings.yml
+      - SEARXNG_LOG_LEVEL=DEBUG
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+    logging:
+      driver: k8s-file
+    tty: true
+    stdin_open: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  mcpo:
+    container_name: mcpo
+    image: ghcr.io/<your-ghcr-user>/mcpo:latest@sha256:606b2855c44b3d37f9112372f102202d24eb483ff36b3ac5d2c211fb7d9a84cf
+    networks:
+      - llm_network
+    ports:
+      - "9000:9000"
+    volumes:
+      - ./mcpo/config.json:/app/config.json:ro,Z
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/mcpo/workspace:/app/workspace:z
+      # MCP package cache (pip/uv): speeds up startup on subsequent runs
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/mcpo/.cache:/root/.cache:z
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/mcpo/.local:/root/.local:z
+    logging:
+      driver: k8s-file
+    tty: true
+    stdin_open: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/openapi.json"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 90s
+
+  # AI Search: Perplexica/Vane slim (frontend + backend, uses existing searxng)
+  perplexica:
+    image: docker.io/itzcrazykns1337/vane:slim-v1.12.2@sha256:d2878cf9c91962aa3fc053b59bc9b89adcbdcaeb7ee36b54906e853464b2c190
+    container_name: perplexica
+    restart: unless-stopped
+    ports:
+      - "3010:3000"
+    dns:
+      - 1.1.1.1
+      - 1.0.0.1
+    environment:
+      - SEARXNG_API_URL=http://searxng:8080
+      - NEXT_PUBLIC_API_URL=https://perplexica.example.com/api
+      - NEXT_PUBLIC_WS_URL=wss://perplexica.example.com/ws
+    volumes:
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/perplexica:/home/vane/data:Z
+    networks:
+      - llm_network
+    depends_on:
+      - searxng
+    logging:
+      driver: k8s-file
+    tty: true
+    stdin_open: true
+
+  # Microsoft Agent Framework: Multi-Agent Orchestration
+  agent-framework:
+    image: ghcr.io/<your-ghcr-user>/agent-framework:latest
+    container_name: agent-framework
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    # User namespace mapping ensures container permissions align with host user
+    userns_mode: keep-id
+    networks:
+      - llm_network
+    volumes:
+      # 1. Mount the rootless Podman socket so MAF can spawn execution containers
+      - /run/user/1000/podman/podman.sock:/var/run/docker.sock:rw
+      # 2. Share the global workspace so agents can read/write files for MCPO/Docling
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/mcpo/workspace:/app/workspace:z
+    depends_on:
+      mcpo:
+        condition: service_healthy
+    environment:
+      # Tell the Python Docker SDK to use the mounted Podman socket
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-sk-dummy}
+      - DEVUI_AUTH_TOKEN=${DEVUI_AUTH_TOKEN:?err}
+      - HOST_WORKSPACE_PATH=/app/workspace
+    logging:
+      driver: k8s-file
+    tty: true
+    stdin_open: true
+
+  # Vibe-Trading: Natural-language finance research AI agent & backtesting platform (HKUDS)
+  vibe-trading:
+    image: ghcr.io/<your-ghcr-user>/vibe-trading:latest@sha256:f28675bd8d61f64ed51784691ef06b7a52b8304ab3f89444f5e563f60f49a196
+    container_name: vibe-trading
+    restart: unless-stopped
+    ports:
+      - "8899:8899"
+    userns_mode: keep-id
+    env_file:
+      - ./vibe-trading/vibe-trading.conf
+    environment:
+      # Network endpoints
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - GATEWAY_TRUSTED_PROXIES=10.99.0.1
+      # Optional external LLM keys & secrets (injected via deployment secret)
+      - API_AUTH_KEY=${VIBE_TRADING_API_AUTH_KEY:-}
+      - OPENROUTER_API_KEY=${VIBE_TRADING_OPENROUTER_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - TUSHARE_TOKEN=${VIBE_TRADING_TUSHARE_TOKEN:-}
+      # Broker API credentials
+      - ETORO_API_KEY=${VIBE_TRADING_ETORO_API_KEY:-}
+      - ETORO_USER_KEY=${VIBE_TRADING_ETORO_USER_KEY:-}
+      - KRAKEN_API_KEY=${VIBE_TRADING_KRAKEN_API_KEY:-}
+      - KRAKEN_API_SECRET=${VIBE_TRADING_KRAKEN_API_SECRET:-}
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+    security_opt:
+      - "no-new-privileges:true"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/vibe/.cache
+      - /home/vibe/.config
+    volumes:
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/vibe-trading/runs:/app/agent/runs:Z
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/vibe-trading/sessions:/app/agent/sessions:Z
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/vibe-trading/home:/home/vibe/.vibe-trading:Z
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/vibe-trading/swarm-runs:/app/agent/.swarm/runs:Z
+      - ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/vibe-trading/uploads:/app/agent/uploads:Z
+    networks:
+      - llm_network
+    depends_on:
+      ollama:
+        condition: service_started
+    logging:
+      driver: k8s-file
+    tty: true
+    stdin_open: true
+
+networks:
+  llm_network:
+    name: llm_network
+    driver: bridge
+    driver_opts:
+      com.docker.network.driver.mtu: 1420

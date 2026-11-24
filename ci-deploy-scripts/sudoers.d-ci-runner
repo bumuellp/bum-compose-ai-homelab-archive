@@ -1,0 +1,40 @@
+# Sudoers configuration for GitHub Actions CI runner
+#
+# Purpose: Restrict GitHub runner login user to minimal set of deployment scripts
+#
+# Installation:
+# 1. Place this file in /etc/sudoers.d/ci-runner
+# 2. Run: sudo visudo -f /etc/sudoers.d/ci-runner (validates syntax)
+# 3. Verify: sudo -l (as CI runner user to see allowed commands)
+#
+# Security Model:
+# - Allows GitHub Actions runner to execute pre-authorized deployment scripts
+# - Each script has a single responsibility (env injection, pull, restart, health check)
+# - Scripts run as root but only perform stack-specific operations
+# - No shell execution, file editing, or arbitrary commands allowed
+#
+# For VPS Docker (uses secrets.VPS_SSH_USER):
+# <vps-deploy-user> ALL=(root) NOPASSWD: /usr/local/sbin/ci-deploy-vps-proxy, /usr/local/sbin/ci-deploy-vps-logging, /usr/local/sbin/ci-update-host-foundations
+#
+# For Homelab Docker (uses secrets.HOMELAB_DOCKER_SSH_USER):
+# <homelab-deploy-user> ALL=(root) NOPASSWD: /usr/local/sbin/ci-deploy-homelab-logging, /usr/local/sbin/ci-update-host-foundations
+#
+# For Homelab Podman rootless deployment:
+# No sudoers entry required when workflow SSH user is rootless and scripts run in user scope.
+#
+# Example complete /etc/sudoers.d/ci-runner file:
+# ===================================================================
+# # GitHub Actions CI Runner - Strict Minimum Privileges
+# # Allows deployment script execution for various stacks
+#
+# # VPS Docker Deployments
+# <vps-deploy-user> ALL=(root) NOPASSWD: /usr/local/sbin/ci-deploy-vps-proxy, \
+#  /usr/local/sbin/ci-deploy-vps-logging, \
+#  /usr/local/sbin/ci-update-host-foundations
+#
+# # Homelab Docker Deployments
+# <homelab-deploy-user> ALL=(root) NOPASSWD: /usr/local/sbin/ci-deploy-homelab-logging, \
+#  /usr/local/sbin/ci-update-host-foundations
+# ===================================================================
+
+# Note: This is a TEMPLATE - replace <vps-deploy-user> and <homelab-deploy-user> with your deploy users

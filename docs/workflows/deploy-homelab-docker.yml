@@ -1,0 +1,51 @@
+name: Deploy Homelab Docker (Logging)
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "homelab-docker/logging-stack/**"
+  workflow_dispatch:
+    inputs:
+      skip_deploy_tests:
+        description: "Skip deploy-script tests for this manual run"
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  verify-deploy-scripts:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/run-deploy-script-tests
+
+  deploy:
+    needs: verify-deploy-scripts
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == true || needs.verify-deploy-scripts.result == 'success') }}
+    runs-on: [self-hosted, homelab-docker]
+    env:
+      HOMELAB_DOCKER_SSH_USER: ${{ secrets.HOMELAB_DOCKER_SSH_USER }}
+      HOMELAB_DOCKER_SSH_HOST: ${{ vars.HOMELAB_DOCKER_SSH_HOST }}
+      HOMELAB_DOCKER_SSH_PORT: ${{ vars.HOMELAB_DOCKER_SSH_PORT }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.HOMELAB_DOCKER_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_DOCKER_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_DOCKER_SSH_PORT }}
+          local-path: ./homelab-docker/logging-stack/
+          remote-directory: /opt/stacks/logging-stack
+
+      - uses: ./.github/actions/run-authorized-ssh-script
+        with:
+          ssh-user: ${{ env.HOMELAB_DOCKER_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_DOCKER_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_DOCKER_SSH_PORT }}
+          env-payload: ${{ secrets.HOMELAB_LOGGING_ENV }}
+          remote-command: sudo /usr/local/sbin/ci-deploy-homelab-logging

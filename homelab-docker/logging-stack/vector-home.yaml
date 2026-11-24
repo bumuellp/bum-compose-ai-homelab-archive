@@ -1,0 +1,50 @@
+# vector-home.yaml
+---
+api:
+  enabled: true
+  address: "0.0.0.0:8686"
+  # playground: false
+
+sources:
+  # 1. Scrape standard Docker
+  docker_raw:
+    type: docker_logs
+
+  # 2. Scrape rootless Podman via socket
+  podman_raw:
+    type: docker_logs
+    docker_host: "unix:///run/podman/podman.sock"
+
+transforms:
+  # Process and filter Home Server logs
+  home_processed:
+    type: remap
+    inputs: ["docker_raw", "podman_raw"]
+    source: |
+      .host = "home-server"
+      .job = "containers"
+      .container = replace(to_string!(.container_name), "/", "")
+
+      # OPTIMIZED: Changed 'includes' to 'contains' for string matching
+      if contains(downcase(to_string!(.image)), "pause") {
+          abort # This completely drops the log line
+      }
+
+      # OPTIMIZED: Changed 'includes' to 'contains' for string matching
+      if contains(to_string!(.message), "could not inspect container info") {
+          abort # Drops the error
+      }
+
+sinks:
+  # Ship to local Loki instance
+  loki_local:
+    type: loki
+    inputs: ["home_processed"]
+    endpoint: "http://loki:3100"
+    labels:
+      host: "home-server"
+      job: "containers"
+      container: "c-{{ container }}"
+    remove_label_fields: true
+    encoding:
+      codec: json

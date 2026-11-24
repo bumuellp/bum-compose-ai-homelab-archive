@@ -1,0 +1,21 @@
+name: Test Deploy Scripts
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    paths:
+      - "ci-deploy-scripts/**"
+      - "homelab-podman/llm-stack/llama-server/**"
+      - ".github/workflows/test-deploy-scripts.yml"
+      - ".github/actions/run-deploy-script-tests/action.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/run-deploy-script-tests

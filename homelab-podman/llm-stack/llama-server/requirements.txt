@@ -1,0 +1,6 @@
+# Requirements for LLM Fetch Toolchain & Config Sync
+huggingface_hub[cli]>=0.28.0
+hf_transfer>=0.1.9
+gguf>=0.14.0
+sentencepiece
+pyyaml>=6.0.0

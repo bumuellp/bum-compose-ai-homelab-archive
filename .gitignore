@@ -1,0 +1,14 @@
+# Ignore environment files
+*.env
+**/.env
+
+# Ignore virtual environment directories
+.vscode
+**/.venv
+
+# Ignore cache files
+.cache
+node_modules
+
+# Python bytecode caches
+__pycache__/

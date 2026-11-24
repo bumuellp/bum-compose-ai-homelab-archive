@@ -1,0 +1,148 @@
+#!/bin/bash
+# ci-update-host-foundations
+# Safely installs updated systemd service units, deploy scripts, and default configuration on the host.
+#
+# Usage:
+#   Root/Docker hosts: sudo /usr/local/sbin/ci-update-host-foundations [STAGING_DIR]
+#   Podman/User scope:  ci-update-host-foundations --user [STAGING_DIR]
+#
+# Auto-detects staging directory if not provided.
+
+set -euo pipefail
+
+USER_MODE=0
+STAGING_DIR=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --user)
+        USER_MODE=1
+        shift
+        ;;
+    *)
+        if [[ -z "$STAGING_DIR" ]]; then
+            STAGING_DIR="$1"
+        else
+            echo "Unknown argument: $1" >&2
+            exit 1
+        fi
+        shift
+        ;;
+    esac
+done
+
+if [[ "$USER_MODE" -eq 1 ]]; then
+    TARGET_UNITS_DIR="${TARGET_UNITS_DIR:-$HOME/.config/systemd/user}"
+    TARGET_SCRIPTS_DIR="${TARGET_SCRIPTS_DIR:-$HOME/.local/bin}"
+    TARGET_DEFAULTS_FILE=""
+    SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-systemctl --user}"
+    IS_ROOT=0
+    DEFAULT_STAGING="$HOME/.local/share/ci-deploy/host-foundations"
+else
+    TARGET_UNITS_DIR="${TARGET_UNITS_DIR:-/etc/systemd/system}"
+    TARGET_SCRIPTS_DIR="${TARGET_SCRIPTS_DIR:-/usr/local/sbin}"
+    TARGET_DEFAULTS_FILE="${TARGET_DEFAULTS_FILE:-/etc/default/ci-deploy}"
+    SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-/bin/systemctl}"
+    IS_ROOT=1
+    DEFAULT_STAGING="/var/tmp/ci-deploy/host-foundations"
+fi
+
+# Auto-detect staging directory if not explicitly passed
+if [[ -z "$STAGING_DIR" || ! -d "$STAGING_DIR" ]]; then
+    for candidate in \
+        "$STAGING_DIR" \
+        "$DEFAULT_STAGING" \
+        "/var/tmp/ci-deploy/homelab-docker/host-foundations" \
+        "/var/tmp/ci-deploy/vps/host-foundations" \
+        "$HOME/.local/share/ci-deploy/host-foundations" \
+        "/home/login/.local/share/ci-deploy/host-foundations" \
+        "/home/homelab/.local/share/ci-deploy/host-foundations" \
+        "/var/tmp/ci-deploy/host-foundations" \
+        "/tmp/ci-deploy/host-foundations"; do
+        if [[ -n "$candidate" && -d "$candidate" ]]; then
+            STAGING_DIR="$candidate"
+            break
+        fi
+    done
+fi
+
+if [[ -z "$STAGING_DIR" || ! -d "$STAGING_DIR" ]]; then
+    echo "Error: Staging directory not found (checked candidate locations)." >&2
+    exit 1
+fi
+
+echo "[*] Updating host foundations from staging directory: $STAGING_DIR"
+
+mkdir -p "$TARGET_UNITS_DIR" "$TARGET_SCRIPTS_DIR"
+
+UNITS_UPDATED=0
+SCRIPTS_UPDATED=0
+DEFAULTS_UPDATED=0
+
+# 1. Install systemd service units (atomic replace)
+if [[ -d "$STAGING_DIR/units" ]]; then
+    shopt -s nullglob
+    unit_files=("$STAGING_DIR/units"/*.service)
+    shopt -u nullglob
+
+    if [[ ${#unit_files[@]} -gt 0 ]]; then
+        echo "[*] Installing ${#unit_files[@]} systemd unit(s) to $TARGET_UNITS_DIR"
+        for unit in "${unit_files[@]}"; do
+            unit_name="$(basename "$unit")"
+            cp "$unit" "$TARGET_UNITS_DIR/${unit_name}.new"
+            chmod 0644 "$TARGET_UNITS_DIR/${unit_name}.new"
+            if [[ "$IS_ROOT" -eq 1 && "$(id -u)" -eq 0 ]]; then
+                chown root:root "$TARGET_UNITS_DIR/${unit_name}.new"
+            fi
+            mv -f "$TARGET_UNITS_DIR/${unit_name}.new" "$TARGET_UNITS_DIR/$unit_name"
+            echo "  - Installed unit: $unit_name"
+            UNITS_UPDATED=$((UNITS_UPDATED + 1))
+        done
+
+        echo "[*] Reloading systemd daemon ($SYSTEMCTL_BIN daemon-reload)"
+        $SYSTEMCTL_BIN daemon-reload
+    fi
+fi
+
+# 2. Install deployment scripts (atomic replace to prevent self-overwrite truncation of running bash script)
+if [[ -d "$STAGING_DIR/scripts" ]]; then
+    shopt -s nullglob
+    script_files=("$STAGING_DIR/scripts"/*)
+    shopt -u nullglob
+
+    if [[ ${#script_files[@]} -gt 0 ]]; then
+        echo "[*] Installing ${#script_files[@]} script(s) to $TARGET_SCRIPTS_DIR"
+        for script in "${script_files[@]}"; do
+            [[ -f "$script" ]] || continue
+            script_name="$(basename "$script")"
+            cp "$script" "$TARGET_SCRIPTS_DIR/${script_name}.new"
+            chmod 0755 "$TARGET_SCRIPTS_DIR/${script_name}.new"
+            if [[ "$IS_ROOT" -eq 1 && "$(id -u)" -eq 0 ]]; then
+                chown root:root "$TARGET_SCRIPTS_DIR/${script_name}.new"
+            fi
+            mv -f "$TARGET_SCRIPTS_DIR/${script_name}.new" "$TARGET_SCRIPTS_DIR/$script_name"
+            echo "  - Installed script: $script_name"
+            SCRIPTS_UPDATED=$((SCRIPTS_UPDATED + 1))
+        done
+    fi
+fi
+
+# 3. Install host defaults (root only, atomic replace)
+if [[ "$IS_ROOT" -eq 1 && -n "$TARGET_DEFAULTS_FILE" ]]; then
+    if [[ -f "$STAGING_DIR/defaults/ci-deploy.defaults" ]]; then
+        echo "[*] Installing host defaults to $TARGET_DEFAULTS_FILE"
+        mkdir -p "$(dirname "$TARGET_DEFAULTS_FILE")"
+        cp "$STAGING_DIR/defaults/ci-deploy.defaults" "${TARGET_DEFAULTS_FILE}.new"
+        chmod 0644 "${TARGET_DEFAULTS_FILE}.new"
+        if [[ "$(id -u)" -eq 0 ]]; then
+            chown root:root "${TARGET_DEFAULTS_FILE}.new"
+        fi
+        mv -f "${TARGET_DEFAULTS_FILE}.new" "$TARGET_DEFAULTS_FILE"
+        DEFAULTS_UPDATED=1
+    fi
+fi
+
+# 4. Clean up staging directory
+rm -rf "$STAGING_DIR"
+
+echo "[✓] Host foundations update complete: $UNITS_UPDATED unit(s), $SCRIPTS_UPDATED script(s), $DEFAULTS_UPDATED defaults file."

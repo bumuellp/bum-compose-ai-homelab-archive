@@ -1,0 +1,7 @@
+# Trivy Ignore File (.trivyignore)
+# Use this file to ignore specific CVE IDs or misconfiguration rule IDs (e.g. AVD-DS-0002, CVE-2023-XXXXX).
+# Add one ID per line with an optional comment explaining the rationale.
+#
+# Examples:
+# CVE-2023-12345
+AVD-DS-0002 # Container user is root (intentional for llama-proxy container)

@@ -1,0 +1,222 @@
+#!/bin/sh
+set -eu
+
+if [ "${OS:-}" = "Windows_NT" ]; then
+  echo "WARN: Skipping pre-commit lint checks on Windows due Git-for-Windows shell fork limitation." >&2
+  echo "Run checks manually in Git Bash/WSL or CI will enforce them." >&2
+  exit 0
+fi
+
+on_error() {
+  exit_code="$1"
+  failed_cmd="$2"
+  echo "" >&2
+  echo "ERROR: pre-commit hook failed" >&2
+  echo "Exit code: $exit_code" >&2
+  echo "Command: $failed_cmd" >&2
+  echo "" >&2
+  echo "Run this for details:" >&2
+  echo "  sh -x .githooks/pre-commit" >&2
+}
+
+print_install_help() {
+  tool_name="$1"
+  cat >&2 <<EOF
+Missing required tool: $tool_name
+
+Install options:
+  Ubuntu/Debian: sudo apt-get update && sudo apt-get install -y shellcheck yamllint libxml2-utils
+  Fedora:        sudo dnf install -y ShellCheck yamllint libxml2
+  Arch:          sudo pacman -S --needed shellcheck yamllint libxml2
+  macOS (brew):  brew install shellcheck yamllint libxml2 shfmt
+  Windows (PowerShell):
+    winget install --id koalaman.shellcheck -e
+    winget install --id mvdan.shfmt -e
+    py -m pip install --user yamllint
+    # XML lint options (pick one):
+    #   A) WSL (recommended):
+    #      wsl --install
+    #      wsl sudo apt-get update ; wsl sudo apt-get install -y libxml2-utils
+    #   B) Python fallback is supported by this hook (no xmllint required)
+    #   C) MSYS2 optional path:
+    #      winget install --id MSYS2.MSYS2 -e
+    #      C:\msys64\usr\bin\bash.exe -lc "pacman -Syu --noconfirm && pacman -S --noconfirm --needed libxml2"
+
+shfmt install:
+  https://github.com/mvdan/sh/releases
+EOF
+}
+
+require_tool() {
+  tool_name="$1"
+  if ! command -v "$tool_name" >/dev/null 2>&1; then
+    print_install_help "$tool_name"
+    exit 1
+  fi
+}
+
+normalize_lf() {
+  file_path="$1"
+  temp_file="$(mktemp)"
+  tr -d '\r' < "$file_path" > "$temp_file"
+  mv "$temp_file" "$file_path"
+  git add "$file_path"
+}
+
+is_shell_script() {
+  file_path="$1"
+  case "$file_path" in
+    *.sh) return 0 ;;
+  esac
+
+  if head -n 1 "$file_path" | grep -Eq '^#!.*/(env +)?(ba)?sh'; then
+    return 0
+  fi
+
+  return 1
+}
+
+run_shell_lint() {
+  staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
+  shell_files=""
+
+  for file_path in $staged_files; do
+    case "$file_path" in
+      ci-deploy-scripts/*|.github/actions/*|scripts/*|.githooks/*)
+        if [ -f "$file_path" ] && is_shell_script "$file_path"; then
+          shell_files="$shell_files $file_path"
+        fi
+        ;;
+    esac
+  done
+
+  [ -z "$shell_files" ] && return 0
+
+  require_tool shfmt
+  require_tool shellcheck
+
+  if ! shfmt -w $shell_files; then
+    on_error "$?" "shfmt -w $shell_files"
+    exit 1
+  fi
+  if ! shellcheck $shell_files; then
+    on_error "$?" "shellcheck $shell_files"
+    exit 1
+  fi
+
+  for file_path in $shell_files; do
+    git add "$file_path"
+  done
+}
+
+run_yaml_xml_lint() {
+  staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
+  yaml_files=""
+  xml_files=""
+
+  for file_path in $staged_files; do
+    case "$file_path" in
+      *.yml|*.yaml)
+        [ -f "$file_path" ] && yaml_files="$yaml_files $file_path"
+        ;;
+      *.xml)
+        [ -f "$file_path" ] && xml_files="$xml_files $file_path"
+        ;;
+    esac
+  done
+
+  if [ -n "$yaml_files" ]; then
+    require_tool yamllint
+    if ! yamllint -d '{extends: default, rules: {line-length: {max: 140}}}' $yaml_files; then
+      on_error "$?" "yamllint ... $yaml_files"
+      exit 1
+    fi
+  fi
+
+  if [ -n "$xml_files" ]; then
+    if command -v xmllint >/dev/null 2>&1; then
+      for file_path in $xml_files; do
+        if ! xmllint --noout "$file_path"; then
+          on_error "$?" "xmllint --noout $file_path"
+          exit 1
+        fi
+      done
+    elif command -v python3 >/dev/null 2>&1; then
+      if ! python3 - <<'PY' $xml_files
+import sys
+import xml.etree.ElementTree as ET
+
+failed = False
+for path in sys.argv[1:]:
+    try:
+        ET.parse(path)
+    except Exception as exc:
+        failed = True
+        print(f"XML lint failed for {path}: {exc}", file=sys.stderr)
+
+if failed:
+    sys.exit(1)
+PY
+      then
+        on_error "$?" "python3 XML lint"
+        exit 1
+      fi
+    elif command -v py >/dev/null 2>&1; then
+      if ! py -3 - <<'PY' $xml_files
+import sys
+import xml.etree.ElementTree as ET
+
+failed = False
+for path in sys.argv[1:]:
+    try:
+        ET.parse(path)
+    except Exception as exc:
+        failed = True
+        print(f"XML lint failed for {path}: {exc}", file=sys.stderr)
+
+if failed:
+    sys.exit(1)
+PY
+      then
+        on_error "$?" "py -3 XML lint"
+        exit 1
+      fi
+    elif command -v wsl >/dev/null 2>&1; then
+      for file_path in $xml_files; do
+        if ! wsl xmllint --noout "$file_path"; then
+          on_error "$?" "wsl xmllint --noout $file_path"
+          exit 1
+        fi
+      done
+    else
+      cat >&2 <<'EOF'
+Missing XML linter for staged .xml files.
+
+Install one of:
+  - xmllint (libxml2)
+  - python3 (or py launcher) for built-in XML parse fallback
+  - WSL + xmllint (libxml2-utils)
+EOF
+      exit 1
+    fi
+  fi
+}
+
+staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
+for file_path in $staged_files; do
+  case "$file_path" in
+    ci-deploy-scripts/*|.github/actions/*)
+      if [ -f "$file_path" ]; then
+        normalize_lf "$file_path"
+      fi
+      ;;
+  esac
+done
+
+run_shell_lint
+run_yaml_xml_lint
+
+if ! git diff --cached --check; then
+  on_error "$?" "git diff --cached --check"
+  exit 1
+fi

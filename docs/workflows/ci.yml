@@ -1,0 +1,12 @@
+---
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ci:
+    uses: <your-github-user>/<shared-workflows-repo>/.github/workflows/ci.yml@<commit-sha>

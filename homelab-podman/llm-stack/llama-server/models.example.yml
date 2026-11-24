@@ -1,0 +1,81 @@
+# models.yaml
+models:
+  qwen3-coder-next:
+    # 3600 seconds = 1 hour of inactivity before shutdown
+    ttl: 3600
+    # llama-swap automatically assigns a free ${PORT} to pass to the server
+    cmd: >
+      llama-server
+      -m /models/qwen3-coder-next-q4_k_m.gguf
+      -c 32768
+      -ngl 99
+      --port ${PORT}
+      --flash-attn on
+
+  gemma4-31b:
+    # 3600 seconds = 1 hour of inactivity before shutdown
+    ttl: 3600
+    cmd: >
+      llama-server
+      -m /models/gemma-4-31b-it-bf16.gguf
+      -c 32768
+      -ngl 99
+      --spec-type mtp
+      --spec-draft-n-max 3
+      --port ${PORT}
+      --flash-attn on
+
+  # Mixture of Experts (MoE) model example:
+  # Combining -ngl 99 with --cpu-moe offloads dense attention layers to GPU/Vulkan
+  # while routing sparse expert tensors to CPU system RAM (ideal for shared VRAM/APU systems).
+  mixtral-moe:
+    ttl: 3600
+    cmd: >
+      llama-server
+      -m /models/mixtral-8x7b-instruct-q4_k_m.gguf
+      -c 32768
+      -ngl 99
+      --cpu-moe  # Offloads all MoE expert tensors to CPU system RAM (or use --n-cpu-moe <N> for partial)
+      --port ${PORT}
+      --flash-attn on
+
+  # A tiny embedding model for codebase search (~2GB VRAM)
+  nomic-embed:
+    ttl: 3600 # Keep alive for an hour
+    cmd: >
+      llama-server
+      -m /models/nomic-embed-text-v1.5.gguf
+      -c 8192
+      --port ${PORT}
+      --embedding-only
+
+  # Giant MoE model (e.g. DeepSeek-R1 671B) spun up on-demand via ktransformers container
+  deepseek-r1:
+    ttl: 1800 # Unloads after 30 mins idle to reclaim ~120 GB RAM
+    cmd: >
+      docker run --rm --name kt-deepseek-r1
+      --device /dev/kfd --device /dev/dri
+      -v ${LLM_STACK_DATA_ROOT:-/home/homelab/.local/share/llm-stack}/llamacpp:/models:Z
+      -p ${PORT}:${PORT}
+      ghcr.io/<your-ghcr-user>/ktransformers:latest
+      --model_path /models/deepseek-r1
+      --gguf_path /models/deepseek-r1
+      --optimize_rule_path /app/ktransformers/ktransformers/optimize/optimize_rules/DeepSeek-V3-Chat-serve.yaml
+      --cpu_infer 16
+      --port ${PORT}
+      --host 0.0.0.0
+
+matrix:
+  # 1. Define your variables (shorthand names for your models)
+  vars:
+    embed: nomic-embed
+    coder: qwen3-coder-next
+    thinking-coder: gemma4-31b
+
+  # 2. Define your logic sets (the overlapping rules)
+  sets:
+    # Rule 1: The embedding model can run safely alongside Qwen
+    coding_stack: "embed & coder"
+
+    # Rule 2: The embedding model can run safely alongside Gemma
+    thinking_stack: "embed & thinking-coder"

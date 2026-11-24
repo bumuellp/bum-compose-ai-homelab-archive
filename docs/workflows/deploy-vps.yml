@@ -1,0 +1,109 @@
+name: Deploy VPS Stacks
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "vps/proxy-stack/**"
+      - "vps/logging-stack/**"
+  workflow_dispatch:
+    inputs:
+      skip_deploy_tests:
+        description: "Skip deploy-script tests for this manual run"
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  verify-deploy-scripts:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/run-deploy-script-tests
+
+  detect-changes:
+    runs-on: [self-hosted, vps-docker]
+    outputs:
+      proxy: ${{ steps.filter.outputs.proxy }}
+      logging: ${{ steps.filter.outputs.logging }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect Changed Stack Paths
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        with:
+          base: ${{ github.event_name == 'push' && github.event.before || github.event.repository.default_branch }}
+          ref: ${{ github.sha }}
+          filters: |
+            proxy:
+              - 'vps/proxy-stack/**'
+            logging:
+              - 'vps/logging-stack/**'
+
+  deploy-proxy:
+    needs:
+      - verify-deploy-scripts
+      - detect-changes
+    if: |
+      always() &&
+      (github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == true || needs.verify-deploy-scripts.result == 'success') &&
+      (needs.detect-changes.outputs.proxy == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: [self-hosted, vps-docker]
+    env:
+      VPS_SSH_USER: ${{ secrets.VPS_SSH_USER }}
+      VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
+      VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.VPS_SSH_USER }}
+          ssh-host: ${{ env.VPS_SSH_HOST }}
+          ssh-port: ${{ env.VPS_SSH_PORT }}
+          local-path: ./vps/proxy-stack/
+          remote-directory: /var/tmp/ci-deploy/vps/proxy-stack
+          exclude-from: ./vps/proxy-stack/.rsync-ignore
+
+      - uses: ./.github/actions/run-authorized-ssh-script
+        with:
+          ssh-user: ${{ env.VPS_SSH_USER }}
+          ssh-host: ${{ env.VPS_SSH_HOST }}
+          ssh-port: ${{ env.VPS_SSH_PORT }}
+          env-payload: ${{ secrets.VPS_PROXY_ENV }}
+          remote-command: sudo /usr/local/sbin/ci-deploy-vps-proxy
+
+  deploy-logging:
+    needs:
+      - verify-deploy-scripts
+      - detect-changes
+    if: |
+      always() &&
+      (github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == true || needs.verify-deploy-scripts.result == 'success') &&
+      (needs.detect-changes.outputs.logging == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: [self-hosted, vps-docker]
+    env:
+      VPS_SSH_USER: ${{ secrets.VPS_SSH_USER }}
+      VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
+      VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.VPS_SSH_USER }}
+          ssh-host: ${{ env.VPS_SSH_HOST }}
+          ssh-port: ${{ env.VPS_SSH_PORT }}
+          local-path: ./vps/logging-stack/
+          remote-directory: /var/tmp/ci-deploy/vps/logging-stack
+          exclude-from: ./vps/logging-stack/.rsync-ignore
+
+      - uses: ./.github/actions/run-authorized-ssh-script
+        with:
+          ssh-user: ${{ env.VPS_SSH_USER }}
+          ssh-host: ${{ env.VPS_SSH_HOST }}
+          ssh-port: ${{ env.VPS_SSH_PORT }}
+          env-payload: ${{ secrets.VPS_LOGGING_ENV }}
+          remote-command: sudo /usr/local/sbin/ci-deploy-vps-logging

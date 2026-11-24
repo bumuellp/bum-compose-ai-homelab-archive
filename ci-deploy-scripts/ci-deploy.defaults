@@ -1,0 +1,11 @@
+# Default cleanup policy for ci-deploy scripts
+# Install on hosts as: /etc/default/ci-deploy
+# Override per run by exporting ENABLE_CLEANUP/IMAGE_PRUNE_UNTIL/... in workflow env.
+# Recommended permissions: root:root and mode 0644 (or 0640 with a read-only group)
+# Keep this file non-writable for deploy users.
+
+CI_DEPLOY_ENABLE_CLEANUP=1
+CI_DEPLOY_IMAGE_PRUNE_UNTIL=336h
+CI_DEPLOY_CONTAINER_PRUNE_UNTIL=168h
+CI_DEPLOY_BUILDER_PRUNE_UNTIL=336h
+CI_DEPLOY_GHCR_USERNAME=your-ghcr-username

@@ -1,0 +1,17 @@
+[Unit]
+Description=Homelab Podman LLM Stack (rootless)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.config/containers/llm-stack
+ExecStart=/usr/bin/podman compose up -d --remove-orphans --force-recreate --no-build
+ExecStop=/usr/bin/podman compose down --timeout 30
+ExecReload=/usr/bin/podman compose up -d --remove-orphans --force-recreate --no-build
+RemainAfterExit=yes
+TimeoutStartSec=300s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=default.target

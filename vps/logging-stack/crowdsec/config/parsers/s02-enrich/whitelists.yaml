@@ -1,0 +1,12 @@
+name: homelab/whitelists
+description: "Whitelist internal WireGuard, Docker bridge, and home IP"
+filter: "true"
+whitelist:
+  reason: "Private and Trusted Subnets"
+  ip:
+    - "127.0.0.1"
+    - "::1"
+  cidr:
+    - "10.99.0.0/24" # WireGuard VPN Mesh
+    - "172.19.0.0/24" # Docker web_network
+    - "192.168.0.0/16" # Local Homelab LAN

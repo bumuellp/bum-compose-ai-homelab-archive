@@ -1,0 +1,137 @@
+---
+services:
+  # VPS HOST METRICS (Exposed on port 9100 for Prometheus to scrape)
+  node-exporter:
+    image: prom/node-exporter:v1.12.1@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+    container_name: node-exporter
+    pid: host
+    restart: unless-stopped
+    ports:
+      # Bind strictly to WireGuard IP for security
+      - "10.99.0.1:9100:9100"
+    volumes:
+      - /:/rootfs:ro
+    command:
+      - "--path.rootfs=/rootfs"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9100/"]
+      interval: 1m
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+    labels:
+      - "autoheal=true"
+
+  # VPS DOCKER METRICS
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.60.6@sha256:b8e7d1093144fd088f425ff003d75a4aa405de075db78dae3bc563730b1bd07a
+    container_name: cadvisor
+    restart: unless-stopped
+    ports:
+      - "10.99.0.1:8080:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:rw
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    labels:
+      - "autoheal=true"
+    healthcheck:
+      start_period: 20s
+      start_interval: 2s
+
+  # VPS LOG COLLECTOR (Pushes logs directly to your Home Server)
+  vector:
+    image: timberio/vector:0.62.0-alpine@sha256:149c77c09aabf16a3aa543abf9cea2e2152c1d9a7d4a45669fe7ad05f4ed8b27
+    container_name: vector
+    restart: unless-stopped
+    volumes:
+      # Docker socket for container logs
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Configuration file
+      - ./vector-vps.yaml:/etc/vector/vector.yaml:ro
+      # Raw log files
+      - /opt/stacks/proxy-stack/nginx-logs:/var/log/nginx:ro
+      # Disk buffer storage (Crucial for VPN reliability)
+      - vector-data:/var/lib/vector
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8686/health"]
+      interval: 30s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+    labels:
+      - "autoheal=true"
+
+  # CROWDSEC SECURITY ENGINE (Replaces fail2ban & fail2ban-exporter)
+  crowdsec:
+    image: crowdsecurity/crowdsec:v1.8.2@sha256:65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4
+    container_name: crowdsec
+    hostname: vps-homelab
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Berlin
+      - >-
+        COLLECTIONS=crowdsecurity/linux
+        crowdsecurity/sshd
+        crowdsecurity/nginx
+        crowdsecurity/iptables
+        crowdsecurity/endlessh
+        LePresidente/authelia
+        crowdsecurity/base-http-scenarios
+        crowdsecurity/http-cve
+        crowdsecurity/whitelist-good-actors
+      - SCENARIOS=LePresidente/ssh-bad-keyexchange-bf
+      - PARSERS=crowdsecurity/geoip-enrich
+      - BOUNCER_KEY_FIREWALL=${CROWDSEC_BOUNCER_KEY_FIREWALL:?err}
+      - ENROLL_KEY=${CROWDSEC_ENROLL_KEY:-}
+      - ENROLL_INSTANCE_NAME=vps-homelab
+      - CUSTOM_HOSTNAME=vps-homelab
+      - ENROLL_OVERWRITE=true
+    ports:
+      # Expose LAPI for host bouncer & Prometheus metrics strictly over WireGuard / Localhost
+      - "127.0.0.1:8080:8080"
+      - "10.99.0.1:6060:6060"
+    volumes:
+      - ./crowdsec/config:/etc/crowdsec
+      - ./crowdsec/data:/var/lib/crowdsec/data
+      - /var/log/auth.log:/var/log/auth.log:ro
+      - /var/log/syslog:/var/log/syslog:ro
+      - /var/log/ufw.log:/var/log/ufw.log:ro
+      - /var/log/kern.log:/var/log/kern.log:ro
+      - /opt/stacks/proxy-stack/nginx-logs:/var/log/nginx:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./endlessh-logs:/var/log/endlessh:ro
+    healthcheck:
+      test: ["CMD", "cscli", "metrics"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+    labels:
+      - "autoheal=true"
+
+  # VPS SSH TARPIT (Listens on ports 22, 2222, 22222 to trap bot scanners)
+  endlessh:
+    image: shizunge/endlessh-go:2026.0730.0@sha256:8826dad32623c503ec862f9266c1374da3f4a2821e8f9356bda5463a335b6225
+    container_name: endlessh
+    restart: unless-stopped
+    ports:
+      - "22:2222"
+      - "2222:2222"
+      - "22222:2222"
+    environment:
+      - ENDLESSH_LISTEN_ADDRESS=:2222
+      - ENDLESSH_DELAY_MS=10000
+      - ENDLESSH_LOG_FILE=/var/log/endlessh/endlessh.log
+      - ENDLESSH_LOG_FORMAT=text
+    volumes:
+      - ./endlessh-logs:/var/log/endlessh
+    labels:
+      - "autoheal=true"
+
+volumes:
+  vector-data:
+    external: true
+    name: logging-vps_vector-data

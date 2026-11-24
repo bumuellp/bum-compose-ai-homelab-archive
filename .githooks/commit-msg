@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+
+commit_msg_file="$1"
+
+first_line=""
+if [ -f "$commit_msg_file" ]; then
+  IFS= read -r first_line < "$commit_msg_file" || true
+fi
+
+case "$first_line" in
+  Merge*|Revert*)
+    exit 0
+    ;;
+esac
+
+valid_format=0
+case "$first_line" in
+  feat:\ *|fix:\ *|docs:\ *|chore:\ *|refactor:\ *|test:\ *|ci:\ *|build:\ *|perf:\ *|style:\ *)
+    valid_format=1
+    ;;
+  feat\(*\):\ *|fix\(*\):\ *|docs\(*\):\ *|chore\(*\):\ *|refactor\(*\):\ *|test\(*\):\ *|ci\(*\):\ *|build\(*\):\ *|perf\(*\):\ *|style\(*\):\ *)
+    valid_format=1
+    ;;
+esac
+
+if [ "$valid_format" -ne 1 ]; then
+  echo "" >&2
+  echo "ERROR: Commit message rejected" >&2
+  echo "Expected Conventional Commit format:" >&2
+  echo "  <type>(<optional-scope>): <description>" >&2
+  echo "" >&2
+  echo "Allowed types:" >&2
+  echo "  feat, fix, docs, chore, refactor, test, ci, build, perf, style" >&2
+  echo "" >&2
+  echo "Your first line was:" >&2
+  echo "  ${first_line:-<empty>}" >&2
+  echo "" >&2
+  echo "Examples:" >&2
+  echo "  feat(vps): add kong rsync staging guard" >&2
+  echo "  fix(ci): normalize deploy script line endings" >&2
+  echo "  docs(logging): add cron template for host metrics" >&2
+  echo "" >&2
+  echo "Tip: in VS Code Source Control, only the first line is validated by this hook." >&2
+  exit 1
+fi

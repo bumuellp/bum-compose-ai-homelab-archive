@@ -1,0 +1,163 @@
+#!/bin/bash
+# ci-deploy-vps-proxy
+# Deploys VPS proxy stack with environment injection, image pull, and service restart
+#
+# Usage: cat env.txt | sudo /usr/local/sbin/ci-deploy-vps-proxy
+# Input: Environment variables via stdin (will be written to .env file)
+#
+# Operations performed:
+# 1. Copies staged files from /var/tmp/ci-deploy/vps/proxy-stack into /opt/stacks/proxy-stack
+# 2. Writes stdin to /opt/stacks/proxy-stack/.env (secrets injection)
+# 3. Pulls latest images via docker-compose
+# 4. Restarts systemd service
+# 5. Verifies service health
+
+set -euo pipefail
+
+STACK_PATH="/opt/stacks/proxy-stack"
+STAGING_PATH="/var/tmp/ci-deploy/vps/proxy-stack"
+SERVICE_NAME="vps-proxy.service"
+CI_DEPLOY_DEFAULTS_FILE="${CI_DEPLOY_DEFAULTS_FILE:-/etc/default/ci-deploy}"
+
+# Optional host-level defaults. Keep it root-owned and not writable by deploy users.
+if [[ -f "$CI_DEPLOY_DEFAULTS_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$CI_DEPLOY_DEFAULTS_FILE"
+fi
+
+# Precedence: explicit env var > host defaults file > hardcoded default.
+ENABLE_CLEANUP="${ENABLE_CLEANUP:-${CI_DEPLOY_ENABLE_CLEANUP:-1}}"
+IMAGE_PRUNE_UNTIL="${IMAGE_PRUNE_UNTIL:-${CI_DEPLOY_IMAGE_PRUNE_UNTIL:-240h}}"
+CONTAINER_PRUNE_UNTIL="${CONTAINER_PRUNE_UNTIL:-${CI_DEPLOY_CONTAINER_PRUNE_UNTIL:-168h}}"
+BUILDER_PRUNE_UNTIL="${BUILDER_PRUNE_UNTIL:-${CI_DEPLOY_BUILDER_PRUNE_UNTIL:-240h}}"
+KONG_REQUIRE_SECRETS_FILE="${KONG_REQUIRE_SECRETS_FILE:-${CI_DEPLOY_KONG_REQUIRE_SECRETS_FILE:-1}}"
+
+run_cleanup() {
+    if [[ "$ENABLE_CLEANUP" != "1" ]]; then
+        echo "[*] Cleanup skipped (ENABLE_CLEANUP=$ENABLE_CLEANUP)"
+        return 0
+    fi
+
+    echo "[*] Running safe Docker cleanup"
+    docker system df || true
+    docker image prune -f --filter "until=$IMAGE_PRUNE_UNTIL" || echo "[!] Warning: image prune failed"
+    docker builder prune -f --filter "until=$BUILDER_PRUNE_UNTIL" || echo "[!] Warning: builder prune failed"
+    docker container prune -f --filter "until=$CONTAINER_PRUNE_UNTIL" || echo "[!] Warning: container prune failed"
+    docker system df || true
+}
+
+run_cleanup_with_lock() {
+    local lock_file="/var/lock/ci-deploy-docker-cleanup.lock"
+    if command -v flock > /dev/null 2>&1; then
+        exec 9>"$lock_file"
+        if flock -n 9; then
+            run_cleanup
+        else
+            echo "[*] Cleanup lock busy, skipping cleanup"
+        fi
+    else
+        run_cleanup
+    fi
+}
+
+ensure_ufw_docker_proxy_rules() {
+    if ! command -v ufw-docker >/dev/null 2>&1; then
+        echo "[*] ufw-docker not installed; skipping Docker/UFW proxy rules"
+        return 0
+    fi
+
+    local port output
+    for port in 80/tcp 443/tcp; do
+        if output="$(ufw-docker allow nginx_proxy "$port" 2>&1)"; then
+            echo "[*] Ensured ufw-docker allow for nginx_proxy $port"
+            continue
+        fi
+
+        if [[ "$output" == *"exists"* ]] || [[ "$output" == *"already"* ]]; then
+            echo "[*] ufw-docker rule already present for nginx_proxy $port"
+            continue
+        fi
+
+        echo "[!] Warning: unable to apply ufw-docker rule for nginx_proxy $port: $output" >&2
+    done
+}
+
+# Ensure staging directory exists
+if [[ ! -d "$STAGING_PATH" ]]; then
+    echo "Error: Staging path not found at $STAGING_PATH" >&2
+    exit 1
+fi
+
+# Sync staged config into the production stack directory
+echo "[*] Syncing staged files from $STAGING_PATH to $STACK_PATH"
+mkdir -p "$STACK_PATH"
+
+if [[ -f "$STAGING_PATH/.rsync-ignore" ]]; then
+    echo "[*] Syncing updated rsync ignore rules"
+    rsync -a "$STAGING_PATH/.rsync-ignore" "$STACK_PATH/.rsync-ignore"
+fi
+
+rsync_args=(-a --delete)
+if [[ -f "$STACK_PATH/.rsync-ignore" ]]; then
+    rsync_args+=(--exclude-from="$STACK_PATH/.rsync-ignore")
+fi
+rsync "${rsync_args[@]}" "$STAGING_PATH"/ "$STACK_PATH"/
+
+# Write environment from stdin to .env file
+echo "[*] Writing environment variables to $STACK_PATH/.env"
+cat > "$STACK_PATH/.env"
+
+# Build Kong declarative runtime config from git-tracked base + host-only secrets overlay.
+KONG_BASE_CONFIG="$STACK_PATH/kong/kong.yml"
+KONG_SECRETS_CONFIG="$STACK_PATH/kong/kong.secrets.yml"
+KONG_RUNTIME_CONFIG="$STACK_PATH/kong/kong.runtime.yml"
+
+if [[ ! -f "$KONG_BASE_CONFIG" ]]; then
+    echo "Error: Kong base config not found at $KONG_BASE_CONFIG" >&2
+    exit 1
+fi
+
+if [[ "$KONG_REQUIRE_SECRETS_FILE" == "1" && ! -s "$KONG_SECRETS_CONFIG" ]]; then
+    echo "Error: Kong secrets overlay missing or empty at $KONG_SECRETS_CONFIG" >&2
+    echo "Set KONG_REQUIRE_SECRETS_FILE=0 only for explicit bootstrap or break-glass scenarios." >&2
+    exit 1
+fi
+
+echo "[*] Building Kong runtime config at $KONG_RUNTIME_CONFIG"
+cp "$KONG_BASE_CONFIG" "$KONG_RUNTIME_CONFIG"
+
+if [[ -f "$KONG_SECRETS_CONFIG" ]]; then
+    echo "[*] Applying host-only Kong secrets overlay"
+    printf "\n" >> "$KONG_RUNTIME_CONFIG"
+    cat "$KONG_SECRETS_CONFIG" >> "$KONG_RUNTIME_CONFIG"
+fi
+
+# Kong runs as a non-root user in the container, so the mounted declarative
+# config must be world-readable on the host filesystem.
+chmod 644 "$KONG_RUNTIME_CONFIG"
+
+# Pull latest images
+echo "[*] Pulling latest images for $SERVICE_NAME"
+cd "$STACK_PATH"
+docker compose pull
+
+# Restart systemd service
+echo "[*] Restarting systemd service: $SERVICE_NAME"
+/bin/systemctl restart "$SERVICE_NAME"
+
+# Ensure UFW-Docker forwarding rules survive host reboot without manual re-apply.
+ensure_ufw_docker_proxy_rules
+
+# Wait brief moment for service startup
+sleep 2
+
+# Verify service is active
+echo "[*] Verifying service health"
+if /bin/systemctl is-active "$SERVICE_NAME" > /dev/null 2>&1; then
+    echo "[✓] Service $SERVICE_NAME is active and healthy"
+    run_cleanup_with_lock || true
+    exit 0
+else
+    echo "[✗] Service $SERVICE_NAME failed health check" >&2
+    exit 1
+fi

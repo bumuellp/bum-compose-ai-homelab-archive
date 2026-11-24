@@ -1,0 +1,81 @@
+# vector-vps.yaml
+---
+api:
+  enabled: true
+  address: "0.0.0.0:8686"
+  # playground: false
+
+data_dir: "/var/lib/vector"
+
+sources:
+  # 1. Scrape Docker Logs
+  docker_raw:
+    type: docker_logs
+
+  # 2. Scrape Nginx Logs
+  nginx_raw:
+    type: file
+    include: ["/var/log/nginx/*.log"]
+
+transforms:
+  # Process Docker Logs (Includes crowdsec and all running containers)
+  docker_processed:
+    type: remap
+    inputs: ["docker_raw"]
+    source: |
+      .host = "vps"
+      .job = "docker"
+      # Strip the leading slash from container names (e.g., "/nginx" -> "nginx")
+      .container = replace(to_string!(.container_name), "/", "")
+
+  # Process Nginx Logs
+  nginx_processed:
+    type: remap
+    inputs: ["nginx_raw"]
+    source: |
+      .host = "vps"
+      .job = "nginx"
+      .level = "info"
+
+      # Safely cast the file path to a string first
+      file_path = to_string!(.file)
+
+      # Use 'contains' to check the string
+      if contains(file_path, "access.log") {
+          .level = "info"
+          parsed = parse_nginx_log(.message, format: "combined") ?? {}
+          . = merge(., parsed)
+      } else if contains(file_path, "error.log") {
+          .level = "error"
+          parsed = parse_nginx_log(.message, format: "error") ?? {}
+          . = merge(., parsed)
+      }
+
+sinks:
+  # 1. Sink for Docker Logs
+  loki_docker:
+    type: loki
+    inputs: ["docker_processed"]
+    endpoint: "http://10.99.0.2:3100"
+    labels:
+      host: "vps"
+      job: "docker"
+      container: "c-{{ container }}"
+    remove_label_fields: true
+    # Meets Vector's strict 256MB+ minimum for disk buffers
+    buffer: { type: disk, max_size: 268435488 }
+    encoding: { codec: json }
+
+  # 2. Sink for Nginx Logs
+  loki_nginx:
+    type: loki
+    inputs: ["nginx_processed"]
+    endpoint: "http://10.99.0.2:3100"
+    labels:
+      host: "vps"
+      job: "nginx"
+      level: "lvl-{{ level }}"
+    remove_label_fields: true
+    # Meets Vector's strict 256MB+ minimum for disk buffers
+    buffer: { type: disk, max_size: 268435488 }
+    encoding: { codec: json }

@@ -1,0 +1,5 @@
+authelia/users_database.yml
+kong/kong.secrets.yml
+kong/kong.runtime.yml
+certbot/
+nginx-logs/

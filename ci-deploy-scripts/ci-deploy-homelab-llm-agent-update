@@ -1,0 +1,120 @@
+#!/bin/bash
+# ci-deploy-homelab-llm-agent-update
+# Pulls the latest agent-framework image and restarts only that container.
+# Intended to be triggered by repository_dispatch agent-image-updated events
+# where a full stack redeploy is unnecessary.
+#
+# Usage: GHCR_USERNAME=... ~/.local/bin/ci-deploy-homelab-llm-agent-update <ghcr_pat> [ghcr_username]
+# Arguments:
+#   <ghcr_pat>: GitHub Container Registry Personal Access Token for authentication
+#   <ghcr_username>: Optional GitHub username that owns the PAT/token used for GHCR login
+#
+# Operations performed:
+# 1. Authenticates to GHCR using provided PAT
+# 2. Pulls the latest agent-framework image
+# 3. Recreates and restarts only the agent-framework container via podman compose
+# 4. Verifies container health
+
+set -euo pipefail
+
+# Rootless Podman deploy must run as the executing user, not via sudo.
+CURRENT_USER="$(id -un)"
+CURRENT_UID="$(id -u)"
+STACK_PATH="${STACK_PATH:-$HOME/.config/containers/llm-stack}"
+AGENT_SERVICE="agent-framework"
+AGENT_IMAGE="ghcr.io/<your-ghcr-user>/agent-framework:latest"
+CI_DEPLOY_DEFAULTS_FILE="${CI_DEPLOY_DEFAULTS_FILE:-/etc/default/ci-deploy}"
+
+# Optional host-level defaults. Keep it root-owned and not writable by deploy users.
+if [[ -f "$CI_DEPLOY_DEFAULTS_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$CI_DEPLOY_DEFAULTS_FILE"
+fi
+
+# Precedence: explicit env var > host defaults file > hardcoded default.
+ENABLE_CLEANUP="${ENABLE_CLEANUP:-${CI_DEPLOY_ENABLE_CLEANUP:-1}}"
+IMAGE_PRUNE_UNTIL="${IMAGE_PRUNE_UNTIL:-${CI_DEPLOY_IMAGE_PRUNE_UNTIL:-240h}}"
+CONTAINER_PRUNE_UNTIL="${CONTAINER_PRUNE_UNTIL:-${CI_DEPLOY_CONTAINER_PRUNE_UNTIL:-168h}}"
+
+run_cleanup() {
+    if [[ "$ENABLE_CLEANUP" != "1" ]]; then
+        echo "[*] Cleanup skipped (ENABLE_CLEANUP=$ENABLE_CLEANUP)"
+        return 0
+    fi
+
+    echo "[*] Running safe Podman cleanup"
+    podman system df || true
+    podman image prune -f --filter "until=$IMAGE_PRUNE_UNTIL" || echo "[!] Warning: image prune failed"
+    podman container prune -f --filter "until=$CONTAINER_PRUNE_UNTIL" || echo "[!] Warning: container prune failed"
+    podman system df || true
+}
+
+run_cleanup_with_lock() {
+    local lock_file="/tmp/ci-deploy-podman-cleanup-${CURRENT_USER}.lock"
+    if command -v flock > /dev/null 2>&1; then
+        exec 9>"$lock_file"
+        if flock -n 9; then
+            run_cleanup
+        else
+            echo "[*] Cleanup lock busy, skipping cleanup"
+        fi
+    else
+        run_cleanup
+    fi
+}
+
+if [[ $# -gt 2 || $# -lt 1 ]]; then
+    echo "Usage: ci-deploy-homelab-llm-agent-update <ghcr_pat> [ghcr_username]" >&2
+    exit 1
+fi
+
+GHCR_PAT="$1"
+GHCR_USERNAME="${GHCR_USERNAME:-${2:-${CI_DEPLOY_GHCR_USERNAME:-}}}"
+
+if [[ -z "$GHCR_USERNAME" ]]; then
+    echo "Error: GHCR username missing. Set GHCR_USERNAME in the environment, CI_DEPLOY_GHCR_USERNAME in /etc/default/ci-deploy, or pass it as the second argument." >&2
+    exit 1
+fi
+
+# Ensure this script is executed as the rootless podman user.
+if [[ "$CURRENT_UID" -eq 0 ]]; then
+    echo "Error: This script must run as a non-root user with a rootless Podman session" >&2
+    exit 1
+fi
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+
+# Ensure stack directory exists
+if [[ ! -d "$STACK_PATH" ]]; then
+    echo "Error: Stack path not found at $STACK_PATH" >&2
+    exit 1
+fi
+
+# Authenticate to GHCR
+echo "[*] Authenticating to GHCR"
+echo "$GHCR_PAT" | podman login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+
+# Pull the latest agent-framework image
+echo "[*] Pulling updated image: $AGENT_IMAGE"
+podman pull "$AGENT_IMAGE"
+
+# Recreate only the agent-framework container so it picks up the new image.
+# --no-deps ensures no other services in the compose stack are restarted.
+echo "[*] Recreating $AGENT_SERVICE container"
+podman compose -f "$STACK_PATH/compose.yml" up -d --no-deps "$AGENT_SERVICE"
+
+# Wait brief moment for container startup
+sleep 2
+
+# Verify the container is running.
+# container_name in compose.yml is explicitly set to match $AGENT_SERVICE.
+echo "[*] Verifying $AGENT_SERVICE health"
+if podman inspect --format '{{.State.Running}}' "$AGENT_SERVICE" 2>/dev/null | grep -q "true"; then
+    echo "[✓] Container $AGENT_SERVICE is running and healthy"
+    run_cleanup_with_lock || true
+    exit 0
+else
+    echo "[✗] Container $AGENT_SERVICE failed health check" >&2
+    exit 1
+fi

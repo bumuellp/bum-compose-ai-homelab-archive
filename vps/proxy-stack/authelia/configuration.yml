@@ -1,0 +1,43 @@
+# Authelia base configuration for protecting the authenticated VPS apps.
+# Sensitive values are injected via container environment variables in docker-compose.yml.
+---
+theme: auto
+
+default_2fa_method: totp
+
+server:
+  address: tcp://:9091/
+
+log:
+  level: info
+
+authentication_backend:
+  file:
+    path: /config/users_database.yml
+
+access_control:
+  default_policy: deny
+  rules:
+    - domain: perplexica.example.com
+      policy: two_factor
+    - domain: claw.example.com
+      policy: two_factor
+    - domain: autogen.example.com
+      policy: two_factor
+    - domain: trade.example.com
+      policy: two_factor
+
+session:
+  cookies:
+    - domain: example.com
+      name: authelia_session
+      authelia_url: https://auth.example.com
+      default_redirection_url: https://perplexica.example.com/
+      same_site: lax
+      inactivity: 30 minutes
+      expiration: 8 hours
+      remember_me: 30 days
+
+storage:
+  local:
+    path: /var/lib/authelia/db.sqlite3

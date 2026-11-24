@@ -1,0 +1,98 @@
+#!/bin/bash
+# ci-deploy-homelab-logging
+# Deploys homelab logging stack with environment injection, image pull, script permissions, and service restart
+#
+# Usage: cat env.txt | sudo /usr/local/sbin/ci-deploy-homelab-logging
+# Input: Environment variables via stdin (will be written to .env file)
+#
+# Operations performed:
+# 1. Writes stdin to /opt/stacks/logging-stack/.env (secrets injection)
+# 2. Makes amdgpu_metrics.sh executable (if present)
+# 3. Pulls latest images via docker-compose
+# 4. Restarts systemd service
+# 5. Verifies service health
+
+set -euo pipefail
+
+STACK_PATH="/opt/stacks/logging-stack"
+SERVICE_NAME="homelab-logging.service"
+CI_DEPLOY_DEFAULTS_FILE="${CI_DEPLOY_DEFAULTS_FILE:-/etc/default/ci-deploy}"
+
+# Optional host-level defaults. Keep it root-owned and not writable by deploy users.
+if [[ -f "$CI_DEPLOY_DEFAULTS_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$CI_DEPLOY_DEFAULTS_FILE"
+fi
+
+# Precedence: explicit env var > host defaults file > hardcoded default.
+ENABLE_CLEANUP="${ENABLE_CLEANUP:-${CI_DEPLOY_ENABLE_CLEANUP:-1}}"
+IMAGE_PRUNE_UNTIL="${IMAGE_PRUNE_UNTIL:-${CI_DEPLOY_IMAGE_PRUNE_UNTIL:-240h}}"
+CONTAINER_PRUNE_UNTIL="${CONTAINER_PRUNE_UNTIL:-${CI_DEPLOY_CONTAINER_PRUNE_UNTIL:-168h}}"
+BUILDER_PRUNE_UNTIL="${BUILDER_PRUNE_UNTIL:-${CI_DEPLOY_BUILDER_PRUNE_UNTIL:-240h}}"
+
+run_cleanup() {
+    if [[ "$ENABLE_CLEANUP" != "1" ]]; then
+        echo "[*] Cleanup skipped (ENABLE_CLEANUP=$ENABLE_CLEANUP)"
+        return 0
+    fi
+
+    echo "[*] Running safe Docker cleanup"
+    docker system df || true
+    docker image prune -f --filter "until=$IMAGE_PRUNE_UNTIL" || echo "[!] Warning: image prune failed"
+    docker builder prune -f --filter "until=$BUILDER_PRUNE_UNTIL" || echo "[!] Warning: builder prune failed"
+    docker container prune -f --filter "until=$CONTAINER_PRUNE_UNTIL" || echo "[!] Warning: container prune failed"
+    docker system df || true
+}
+
+run_cleanup_with_lock() {
+    local lock_file="/var/lock/ci-deploy-docker-cleanup.lock"
+    if command -v flock > /dev/null 2>&1; then
+        exec 9>"$lock_file"
+        if flock -n 9; then
+            run_cleanup
+        else
+            echo "[*] Cleanup lock busy, skipping cleanup"
+        fi
+    else
+        run_cleanup
+    fi
+}
+
+# Ensure stack directory exists
+if [[ ! -d "$STACK_PATH" ]]; then
+    echo "Error: Stack path not found at $STACK_PATH" >&2
+    exit 1
+fi
+
+# Write environment from stdin to .env file
+echo "[*] Writing environment variables to $STACK_PATH/.env"
+cat > "$STACK_PATH/.env"
+
+# Make metrics collection script executable
+if [[ -f "$STACK_PATH/amdgpu_metrics.sh" ]]; then
+    echo "[*] Making amdgpu_metrics.sh executable"
+    chmod +x "$STACK_PATH/amdgpu_metrics.sh"
+fi
+
+# Pull latest images
+echo "[*] Pulling latest images for $SERVICE_NAME"
+cd "$STACK_PATH"
+docker compose pull
+
+# Restart systemd service
+echo "[*] Restarting systemd service: $SERVICE_NAME"
+/bin/systemctl restart "$SERVICE_NAME"
+
+# Wait brief moment for service startup
+sleep 2
+
+# Verify service is active
+echo "[*] Verifying service health"
+if /bin/systemctl is-active "$SERVICE_NAME" > /dev/null 2>&1; then
+    echo "[✓] Service $SERVICE_NAME is active and healthy"
+    run_cleanup_with_lock || true
+    exit 0
+else
+    echo "[✗] Service $SERVICE_NAME failed health check" >&2
+    exit 1
+fi

@@ -1,0 +1,744 @@
+---
+general:
+  debug: false
+  instance_name: "SearXNG Local"
+  privacypolicy_url: false
+  donation_url: false
+  contact_url: false
+  enable_metrics: true
+  open_metrics: ""
+
+brand:
+  docs_url: https://docs.searxng.org/
+  public_instances: https://searx.space
+  wiki_url: https://github.com/searxng/searxng/wiki
+  issue_url: https://github.com/searxng/searxng/issues
+
+search:
+  safe_search: 0
+  autocomplete: "duckduckgo"
+  autocomplete_min: 4
+  favicon_resolver: "duckduckgo"
+  default_lang: "auto"
+  ban_time_on_fail: 5
+  max_ban_time_on_fail: 120
+  suspended_times:
+    SearxEngineAccessDenied: 180
+    SearxEngineCaptcha: 3600
+    SearxEngineTooManyRequests: 180
+    cf_SearxEngineCaptcha: 1296000
+    cf_SearxEngineAccessDenied: 86400
+    recaptcha_SearxEngineCaptcha: 604800
+
+  formats:
+    - html
+    - json
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  base_url: "http://localhost:8000/"
+  limiter: false
+  public_instance: false
+
+  secret_key: "${SEARXNG_SECRET_KEY}"
+  image_proxy: true
+  http_protocol_version: "1.0"
+  method: "POST"
+  default_http_headers:
+    X-Content-Type-Options: nosniff
+    X-Download-Options: noopen
+    X-Robots-Tag: noindex, nofollow
+    Referrer-Policy: no-referrer
+
+valkey:
+  url: false
+
+ui:
+  static_path: ""
+  templates_path: ""
+  query_in_title: false
+  default_theme: simple
+  center_alignment: false
+  default_locale: ""
+  theme_args:
+    simple_style: auto
+  search_on_category_select: true
+  hotkeys: default
+  url_formatting: pretty
+
+outgoing:
+  request_timeout: 4
+  max_request_timeout: 7
+  useragent_suffix: ""
+  pool_connections: 100
+  pool_maxsize: 20
+  enable_http2: true
+  proxies:
+    all://:
+      - "${SEARXNG_PROXY_URL}"
+  extra_proxy_timeout: 2
+  using_tor_proxy: false
+
+plugins:
+  searx.plugins.calculator.SXNGPlugin:
+    active: true
+
+  searx.plugins.infinite_scroll.SXNGPlugin:
+    active: false
+
+  searx.plugins.hash_plugin.SXNGPlugin:
+    active: true
+
+  searx.plugins.self_info.SXNGPlugin:
+    active: true
+
+  searx.plugins.unit_converter.SXNGPlugin:
+    active: true
+
+  searx.plugins.ahmia_filter.SXNGPlugin:
+    active: true
+
+  searx.plugins.hostnames.SXNGPlugin:
+    active: true
+
+  searx.plugins.time_zone.SXNGPlugin:
+    active: true
+
+  searx.plugins.oa_doi_rewrite.SXNGPlugin:
+    active: false
+
+  searx.plugins.tor_check.SXNGPlugin:
+    active: false
+
+  searx.plugins.tracker_url_remover.SXNGPlugin:
+    active: true
+
+categories_as_tabs:
+  general:
+  images:
+  videos:
+  news:
+  map:
+  music:
+  it:
+  science:
+  files:
+  social media:
+
+engines:
+  - { name: "google", engine: "google", shortcut: "go" }
+  - { name: "bing", engine: "bing", shortcut: "bi" }
+  - { name: "duckduckgo", engine: "duckduckgo", shortcut: "ddg", proxies: {} }
+  - {
+      name: "brave",
+      engine: "brave",
+      shortcut: "br",
+      time_range_support: true,
+      paging: true,
+      categories: ["general", "web"],
+    }
+  - {
+      name: "startpage",
+      engine: "startpage",
+      shortcut: "sp",
+      categories: ["general", "web"],
+      proxies: {},
+    }
+  - {
+      name: "qwant",
+      engine: "qwant",
+      shortcut: "qw",
+      categories: ["general", "web"],
+      qwant_categ: "web",
+      proxies: {},
+    }
+  - {
+      name: "yahoo",
+      engine: "yahoo",
+      shortcut: "yh",
+      proxies: {},
+      disabled: true,
+    }
+  - {
+      name: "yandex",
+      engine: "yandex",
+      shortcut: "yd",
+      categories: "general",
+      search_type: "web",
+    }
+  - {
+      name: "mojeek",
+      engine: "mojeek",
+      shortcut: "mjk",
+      categories: ["general", "web"],
+      proxies: {},
+    }
+  - {
+      name: "naver",
+      engine: "naver",
+      shortcut: "nvr",
+      categories: ["general", "web"],
+    }
+  - {
+      name: "wiby",
+      engine: "json_engine",
+      shortcut: "wib",
+      categories: ["general", "web"],
+      paging: true,
+      search_url: "https://wiby.me/json/?q={query}&p={pageno}",
+      url_query: "URL",
+      title_query: "Title",
+      content_query: "Snippet",
+    }
+  - {
+      name: "marginalia",
+      engine: "marginalia",
+      shortcut: "mar",
+      api_key: "",
+      inactive: true,
+      proxies: {},
+    }
+  - {
+      name: "karmasearch",
+      engine: "karmasearch",
+      shortcut: "ka",
+      categories: ["general", "web"],
+      proxies: {},
+      disabled: true,
+    }
+  - { name: "seznam", engine: "seznam", shortcut: "szn" }
+
+  - { name: "github", engine: "github", shortcut: "gh", categories: ["it"] }
+  - {
+      name: "gitlab",
+      engine: "gitlab",
+      shortcut: "gl",
+      base_url: "https://gitlab.com",
+      categories: ["it"],
+    }
+  - {
+      name: "stackoverflow",
+      engine: "stackexchange",
+      shortcut: "st",
+      api_site: "stackoverflow",
+      categories: ["it", "q&a"],
+    }
+  - {
+      name: "askubuntu",
+      engine: "stackexchange",
+      shortcut: "ubuntu",
+      api_site: "askubuntu",
+      categories: ["it", "q&a"],
+    }
+  - {
+      name: "superuser",
+      engine: "stackexchange",
+      shortcut: "su",
+      api_site: "superuser",
+      categories: ["it", "q&a"],
+    }
+  - {
+      name: "docker hub",
+      engine: "docker_hub",
+      shortcut: "dh",
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "npm",
+      engine: "npm",
+      shortcut: "npm",
+      timeout: 5.0,
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "pypi",
+      engine: "pypi",
+      shortcut: "pypi",
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "crates.io",
+      engine: "crates",
+      shortcut: "crates",
+      timeout: 6.0,
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "hex",
+      engine: "hex",
+      shortcut: "hex",
+      sort_criteria: "recent_downloads",
+      page_size: 10,
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "metacpan",
+      engine: "metacpan",
+      shortcut: "cpan",
+      number_of_results: 20,
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "lib.rs",
+      engine: "lib_rs",
+      shortcut: "lrs",
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "pkg.go.dev",
+      engine: "pkg_go_dev",
+      shortcut: "pgo",
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "alpine linux packages",
+      engine: "alpinelinux",
+      shortcut: "alp",
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "cachy os packages",
+      engine: "cachy_os",
+      shortcut: "cos",
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "voidlinux",
+      engine: "voidlinux",
+      shortcut: "void",
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "packagist",
+      engine: "json_engine",
+      shortcut: "pack",
+      paging: true,
+      search_url: "https://packagist.org/search.json?q={query}&page={pageno}",
+      results_query: "results",
+      url_query: "url",
+      title_query: "name",
+      content_query: "description",
+      categories: ["it", "packages"],
+    }
+  - {
+      name: "rubygems",
+      engine: "xpath",
+      shortcut: "rbg",
+      paging: true,
+      search_url: "https://rubygems.org/search?page={pageno}&query={query}",
+      results_xpath: '/html/body/main/div/a[@class="gems__gem"]',
+      url_xpath: "./@href",
+      title_xpath: "./span/h2",
+      content_xpath: "./span/p",
+      first_page_num: 1,
+      categories: ["it", "packages"],
+    }
+
+  - {
+      name: "mdn",
+      engine: "json_engine",
+      shortcut: "mdn",
+      paging: true,
+      search_url: "https://developer.mozilla.org/api/v1/search?q={query}&page={pageno}",
+      results_query: "documents",
+      url_query: "mdn_url",
+      url_prefix: "https://developer.mozilla.org",
+      title_query: "title",
+      content_query: "summary",
+      categories: ["it"],
+    }
+  - {
+      name: "mankier",
+      engine: "json_engine",
+      shortcut: "man",
+      search_url: "https://www.mankier.com/api/v2/mans/?q={query}",
+      results_query: "results",
+      url_query: "url",
+      title_query: "name",
+      content_query: "description",
+      categories: ["it"],
+    }
+  - {
+      name: "arch linux wiki",
+      engine: "archlinux",
+      shortcut: "al",
+      categories: ["it", "software wikis"],
+    }
+  - {
+      name: "nixos wiki",
+      engine: "mediawiki",
+      shortcut: "nixw",
+      base_url: "https://wiki.nixos.org/",
+      search_type: "text",
+      categories: ["it", "software wikis"],
+    }
+  - {
+      name: "gentoo",
+      engine: "mediawiki",
+      shortcut: "ge",
+      categories: ["it", "software wikis"],
+      base_url: "https://wiki.gentoo.org/",
+      api_path: "api.php",
+      search_type: "text",
+    }
+  - {
+      name: "free software directory",
+      engine: "mediawiki",
+      shortcut: "fsd",
+      categories: ["it", "software wikis"],
+      base_url: "https://directory.fsf.org/",
+      search_type: "title",
+    }
+  - {
+      name: "microsoft learn",
+      engine: "microsoft_learn",
+      shortcut: "msl",
+      categories: ["it"],
+    }
+  - {
+      name: "devicons",
+      engine: "devicons",
+      shortcut: "di",
+      timeout: 3.0,
+      categories: ["it"],
+    }
+  - {
+      name: "hackernews",
+      engine: "hackernews",
+      shortcut: "hn",
+      categories: ["it", "news"],
+    }
+
+  - {
+      name: "google scholar",
+      engine: "google_scholar",
+      shortcut: "gos",
+      categories: ["science"],
+    }
+  - { name: "arxiv", engine: "arxiv", shortcut: "arx", categories: ["science"] }
+  - {
+      name: "pubmed",
+      engine: "pubmed",
+      shortcut: "pub",
+      categories: ["science"],
+    }
+  - {
+      name: "semantic scholar",
+      engine: "semantic_scholar",
+      shortcut: "se",
+      categories: ["science"],
+    }
+  - {
+      name: "crossref",
+      engine: "crossref",
+      shortcut: "cr",
+      timeout: 30,
+      categories: ["science"],
+    }
+  - {
+      name: "openalex",
+      engine: "openalex",
+      shortcut: "oa",
+      timeout: 5.0,
+      categories: ["science"],
+    }
+  - { name: "pdbe", engine: "pdbe", shortcut: "pdb", categories: ["science"] }
+  - {
+      name: "wikispecies",
+      engine: "mediawiki",
+      shortcut: "wsp",
+      categories: ["general", "science", "wikimedia"],
+      base_url: "https://species.wikimedia.org/",
+      search_type: "text",
+    }
+  - {
+      name: "openairedatasets",
+      engine: "json_engine",
+      shortcut: "oad",
+      paging: true,
+      search_url: "https://api.openaire.eu/search/datasets?format=json&page={pageno}&size=10&title={query}",
+      results_query: "response/results/result",
+      url_query: "metadata/oaf:entity/oaf:result/children/instance/webresource/url/$",
+      title_query: "metadata/oaf:entity/oaf:result/title/$",
+      content_query: "metadata/oaf:entity/oaf:result/description/$",
+      content_html_to_text: true,
+      categories: ["science"],
+    }
+  - {
+      name: "openairepublications",
+      engine: "json_engine",
+      shortcut: "oap",
+      paging: true,
+      search_url: "https://api.openaire.eu/search/publications?format=json&page={pageno}&size=10&title={query}",
+      results_query: "response/results/result",
+      url_query: "metadata/oaf:entity/oaf:result/children/instance/webresource/url/$",
+      title_query: "metadata/oaf:entity/oaf:result/title/$",
+      content_query: "metadata/oaf:entity/oaf:result/description/$",
+      content_html_to_text: true,
+      categories: ["science"],
+    }
+
+  - {
+      name: "wikipedia",
+      engine: "wikipedia",
+      shortcut: "wp",
+      categories: ["general"],
+      display_type: ["infobox", "list"],
+    }
+  - {
+      name: "wikidata",
+      engine: "wikidata",
+      shortcut: "wd",
+      timeout: 3.0,
+      weight: 2,
+      display_type: ["infobox"],
+      categories: ["general"],
+    }
+  - {
+      name: "wiktionary",
+      engine: "mediawiki",
+      shortcut: "wt",
+      categories: ["dictionaries", "wikimedia"],
+      search_type: "text",
+    }
+  - { name: "dictzone", engine: "dictzone", shortcut: "dc" }
+  - { name: "duden", engine: "duden", shortcut: "du" }
+  - {
+      name: "etymonline",
+      engine: "xpath",
+      shortcut: "et",
+      categories: ["dictionaries"],
+      search_url: "https://etymonline.com/search?page={pageno}&q={query}",
+      url_xpath: '//a[contains(@class, "word__name--")]/@href',
+      title_xpath: '//a[contains(@class, "word__name--")]',
+      content_xpath: '//section[contains(@class, "word__defination")]',
+      first_page_num: 1,
+    }
+  - { name: "wordnik", engine: "wordnik", shortcut: "wnik" }
+  - {
+      name: "wolframalpha",
+      engine: "wolframalpha_noapi",
+      shortcut: "wa",
+      categories: ["general"],
+      proxies: {},
+    }
+
+  - { name: "google images", engine: "google_images", shortcut: "goi" }
+  - { name: "bing images", engine: "bing_images", shortcut: "bii" }
+  - {
+      name: "duckduckgo images",
+      engine: "duckduckgo_extra",
+      shortcut: "ddi",
+      categories: ["images"],
+      ddg_category: "images",
+      proxies: {},
+    }
+  - {
+      name: "brave.images",
+      engine: "brave",
+      shortcut: "brimg",
+      categories: ["images", "web"],
+      network: "brave",
+    }
+  - {
+      name: "qwant images",
+      engine: "qwant",
+      shortcut: "qwi",
+      categories: ["images", "web"],
+      network: "qwant",
+      qwant_categ: "images",
+      proxies: {},
+    }
+  - {
+      name: "pixabay images",
+      engine: "pixabay",
+      shortcut: "pixi",
+      categories: ["images"],
+      pixabay_type: "images",
+    }
+  - {
+      name: "unsplash",
+      engine: "unsplash",
+      shortcut: "us",
+      categories: ["images"],
+    }
+  - { name: "pexels", engine: "pexels", shortcut: "pe", categories: ["images"] }
+  - {
+      name: "flickr",
+      engine: "flickr_noapi",
+      shortcut: "fl",
+      categories: ["images"],
+    }
+  - {
+      name: "artstation",
+      engine: "artstation",
+      shortcut: "as",
+      categories: ["images"],
+    }
+  - { name: "deviantart", engine: "deviantart", shortcut: "da" }
+  - { name: "pinterest", engine: "pinterest", shortcut: "pin" }
+  - {
+      name: "wikicommons.images",
+      engine: "wikicommons",
+      shortcut: "wci",
+      categories: ["images"],
+      wc_search_type: "image",
+    }
+
+  - {
+      name: "youtube",
+      engine: "youtube_noapi",
+      shortcut: "yt",
+      categories: ["videos"],
+    }
+  - { name: "vimeo", engine: "vimeo", shortcut: "vm", categories: ["videos"] }
+  - {
+      name: "dailymotion",
+      engine: "dailymotion",
+      shortcut: "dm",
+      categories: ["videos"],
+    }
+  - {
+      name: "bing videos",
+      engine: "bing_videos",
+      shortcut: "biv",
+      categories: ["videos"],
+    }
+  - {
+      name: "google videos",
+      engine: "google_videos",
+      shortcut: "gov",
+      categories: ["videos"],
+    }
+  - {
+      name: "duckduckgo videos",
+      engine: "duckduckgo_extra",
+      shortcut: "ddv",
+      categories: ["videos"],
+      ddg_category: "videos",
+      proxies: {},
+    }
+  - {
+      name: "brave.videos",
+      engine: "brave",
+      shortcut: "brvid",
+      categories: ["videos", "web"],
+      network: "brave",
+    }
+  - { name: "odysee", engine: "odysee", shortcut: "od" }
+
+  - {
+      name: "google news",
+      engine: "google_news",
+      shortcut: "gon",
+      categories: ["news"],
+    }
+  - {
+      name: "bing news",
+      engine: "bing_news",
+      shortcut: "bin",
+      categories: ["news"],
+    }
+  - {
+      name: "duckduckgo news",
+      engine: "duckduckgo_extra",
+      shortcut: "ddn",
+      categories: ["news"],
+      ddg_category: "news",
+      proxies: {},
+    }
+  - {
+      name: "brave.news",
+      engine: "brave",
+      shortcut: "brnews",
+      categories: ["news"],
+      network: "brave",
+    }
+  - {
+      name: "yahoo news",
+      engine: "yahoo_news",
+      shortcut: "yhn",
+      categories: ["news"],
+    }
+  - {
+      name: "qwant news",
+      engine: "qwant",
+      shortcut: "qwn",
+      categories: ["news"],
+      network: "qwant",
+      qwant_categ: "news",
+      proxies: {},
+    }
+  - {
+      name: "tagesschau",
+      engine: "tagesschau",
+      shortcut: "ts",
+      use_source_url: true,
+    }
+
+  - {
+      name: "piratebay",
+      engine: "piratebay",
+      shortcut: "tpb",
+      url: "https://thepiratebay.org/",
+      categories: ["files"],
+    }
+  - { name: "1337x", engine: "1337x", shortcut: "1337x", categories: ["files"] }
+  - {
+      name: "kickass",
+      engine: "kickass",
+      shortcut: "kc",
+      categories: ["files"],
+      base_url:
+        [
+          "https://kickasstorrents.to",
+          "https://kickasstorrents.cr",
+          "https://kat.am",
+        ],
+    }
+  - {
+      name: "annas archive",
+      engine: "annas_archive",
+      shortcut: "aa",
+      categories: ["files"],
+      base_url:
+        [
+          "https://annas-archive.gl",
+          "https://annas-archive.vg",
+          "https://annas-archive.pk",
+        ],
+    }
+  - { name: "btdigg", engine: "btdigg", shortcut: "bt" }
+  - { name: "nyaa", engine: "nyaa", shortcut: "nt" }
+
+  - {
+      name: "reddit",
+      engine: "reddit",
+      shortcut: "re",
+      page_size: 25,
+      categories: ["social media"],
+    }
+  - {
+      name: "lemmy communities",
+      engine: "lemmy",
+      shortcut: "leco",
+      lemmy_type: "Communities",
+    }
+  - {
+      name: "openstreetmap",
+      engine: "openstreetmap",
+      shortcut: "osm",
+      categories: ["map"],
+    }
+  - { name: "radio browser", engine: "radio_browser", shortcut: "rb" }
+  - { name: "wttr.in", engine: "wttr", shortcut: "wttr", timeout: 9.0 }
+
+doi_resolvers:
+  oadoi.org: "https://oadoi.org/"
+  doi.org: "https://doi.org/"
+  sci-hub.se: "https://sci-hub.se/"
+  sci-hub.st: "https://sci-hub.st/"
+  sci-hub.ru: "https://sci-hub.ru/"
+
+default_doi_resolver: "oadoi.org"

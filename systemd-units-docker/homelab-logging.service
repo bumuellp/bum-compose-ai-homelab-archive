@@ -1,0 +1,18 @@
+[Unit]
+Description=Homelab Docker Logging Stack
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/stacks/logging-stack
+ExecStart=/usr/bin/docker compose up -d --remove-orphans --no-build
+ExecStop=/usr/bin/docker compose down --timeout 30
+ExecReload=/usr/bin/docker compose up -d --remove-orphans --no-build
+RemainAfterExit=yes
+TimeoutStartSec=300s
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=multi-user.target

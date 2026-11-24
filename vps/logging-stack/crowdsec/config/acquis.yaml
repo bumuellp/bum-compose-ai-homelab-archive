@@ -1,0 +1,40 @@
+# Host SSH / Authentication Logs
+filenames:
+  - /var/log/auth.log
+  - /var/log/syslog
+labels:
+  type: syslog
+---
+# Host Firewall / Port Scan Logs
+filenames:
+  - /var/log/ufw.log
+  - /var/log/kern.log
+labels:
+  type: iptables
+---
+# Nginx Proxy Access & Error Logs
+filenames:
+  - /var/log/nginx/*.log
+labels:
+  type: nginx
+---
+# Authelia Container Log Ingestion via Docker Socket
+source: docker
+container_name:
+  - authelia
+labels:
+  type: authelia
+---
+# Kong API Gateway Container Log Ingestion via Docker Socket
+# Kong is built on OpenResty/Nginx, so its access/error logs are parsed with type: nginx
+source: docker
+container_name:
+  - kong
+labels:
+  type: nginx
+---
+# Endlessh SSH Tarpit Log Ingestion
+filenames:
+  - /var/log/endlessh/endlessh.log
+labels:
+  type: endlessh

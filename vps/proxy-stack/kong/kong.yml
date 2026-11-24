@@ -1,0 +1,41 @@
+---
+_format_version: "3.0"
+_transform: true
+
+services:
+  - name: ollama
+    url: http://10.99.0.2:11434
+    connect_timeout: 3600000 # 1 Hour Timeouts (in milliseconds)
+    read_timeout: 3600000
+    write_timeout: 3600000
+    routes:
+      - name: ollama-route
+        hosts:
+          - ollama.example.com
+        paths:
+          - /
+        strip_path: false
+
+plugins:
+  - name: jwt
+    service: ollama
+    config:
+      header_names:
+        - authorization
+      uri_param_names: []
+      cookie_names: []
+      key_claim_name: iss
+      claims_to_verify:
+        - exp
+      maximum_expiration: 31536000
+      run_on_preflight: false
+
+# Add consumers and JWT credentials here. Will be placeholdered by
+# kong.secrets.yml on the VPS host.
+# Example:
+# consumers:
+#   - username: example-consumer
+#     jwt_secrets:
+#       - key: example-consumer
+#         secret: replace-with-a-strong-random-secret
+#         algorithm: HS512

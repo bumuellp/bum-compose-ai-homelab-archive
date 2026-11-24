@@ -1,0 +1,29 @@
+# Authelia users database host-only example.
+#
+# Keep this file in git as a template only.
+# Create the real host file at:
+#   /opt/stacks/proxy-stack/authelia/users_database.yml
+#
+# Required env values for deploy payload (.env input for ci-deploy-vps-proxy):
+#   AUTHELIA_SESSION_SECRET=$(openssl rand -hex 64)
+#   AUTHELIA_STORAGE_ENCRYPTION_KEY=$(openssl rand -hex 32)
+#   AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET=$(openssl rand -hex 64)
+#
+# Generate an Argon2 hash (recommended using Authelia CLI in Docker):
+#   docker run --rm authelia/authelia:4.39 authelia crypto hash generate argon2 --password 'REPLACE_ME'
+#
+# Host file hardening:
+#   mkdir -p /opt/stacks/proxy-stack/authelia
+#   touch /opt/stacks/proxy-stack/authelia/users_database.yml
+#   chown root:root /opt/stacks/proxy-stack/authelia/users_database.yml
+#   chmod 600 /opt/stacks/proxy-stack/authelia/users_database.yml
+---
+users:
+  admin:
+    disabled: false
+    displayname: "Authelia Admin"
+    # Replace with Argon2 hash from the command above.
+    password: "$argon2id$v=19$m=65536,t=3,p=2$REPLACE$REPLACE"
+    email: "admin@example.com"
+    groups:
+      - "admins"

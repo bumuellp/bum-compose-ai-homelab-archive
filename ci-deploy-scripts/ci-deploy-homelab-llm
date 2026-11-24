@@ -1,0 +1,306 @@
+#!/bin/bash
+# ci-deploy-homelab-llm
+# Deploys homelab Podman LLM stack with GHCR login, image pull, and service restart
+#
+# Usage: cat env.txt | GHCR_USERNAME=... ~/.local/bin/ci-deploy-homelab-llm <ghcr_pat> [ghcr_username]
+# Arguments:
+#   <ghcr_pat>: GitHub Container Registry Personal Access Token for authentication
+#   <ghcr_username>: Optional GitHub username that owns the PAT/token used for GHCR login
+# Input: Environment variables via stdin (will be written to .env file)
+#
+# Operations performed:
+# 1. Writes stdin to ~/.config/containers/llm-stack/.env (secrets injection)
+# 2. Authenticates to GHCR using provided PAT
+# 3. Pulls required private images directly via podman
+# 4. Restarts user-scoped systemd service
+# 5. Verifies service health
+
+set -euo pipefail
+
+# Rootless Podman deploy must run as the executing user, not via sudo.
+CURRENT_USER="$(id -un)"
+CURRENT_UID="$(id -u)"
+STACK_PATH="${STACK_PATH:-$HOME/.config/containers/llm-stack}"
+SERVICE_NAME="llm-compose.service"
+CI_DEPLOY_DEFAULTS_FILE="${CI_DEPLOY_DEFAULTS_FILE:-/etc/default/ci-deploy}"
+GHCR_IMAGES="${GHCR_IMAGES:-ghcr.io/<your-ghcr-user>/openclaw:latest ghcr.io/<your-ghcr-user>/mcpo:latest ghcr.io/<your-ghcr-user>/agent-framework:latest ghcr.io/<your-ghcr-user>/vibe-trading:latest ghcr.io/<your-ghcr-user>/llama-proxy:latest ghcr.io/<your-ghcr-user>/ktransformers:latest}"
+
+# Optional host-level defaults. Keep it root-owned and not writable by deploy users.
+if [[ -f "$CI_DEPLOY_DEFAULTS_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$CI_DEPLOY_DEFAULTS_FILE"
+fi
+
+# Precedence: explicit env var > host defaults file > hardcoded default.
+ENABLE_CLEANUP="${ENABLE_CLEANUP:-${CI_DEPLOY_ENABLE_CLEANUP:-1}}"
+IMAGE_PRUNE_UNTIL="${IMAGE_PRUNE_UNTIL:-${CI_DEPLOY_IMAGE_PRUNE_UNTIL:-240h}}"
+CONTAINER_PRUNE_UNTIL="${CONTAINER_PRUNE_UNTIL:-${CI_DEPLOY_CONTAINER_PRUNE_UNTIL:-168h}}"
+SERVICE_RESTART_TIMEOUT="${SERVICE_RESTART_TIMEOUT:-${CI_DEPLOY_SERVICE_RESTART_TIMEOUT:-360s}}"
+
+print_failure_diagnostics() {
+    local exit_code="${1:-1}"
+
+    echo "[!] Deployment failed (exit code: $exit_code). Collecting diagnostics..." >&2
+
+    set +e
+
+    echo "----- systemctl --user status $SERVICE_NAME -----" >&2
+    systemctl --user status "$SERVICE_NAME" --no-pager -l >&2
+
+    echo "----- journalctl --user -u $SERVICE_NAME (last 200 lines) -----" >&2
+    journalctl --user -u "$SERVICE_NAME" --no-pager -n 200 >&2
+
+    if command -v podman > /dev/null 2>&1; then
+        echo "----- podman compose ps (stack: $STACK_PATH) -----" >&2
+        podman compose -f "$STACK_PATH/compose.yml" --env-file "$STACK_PATH/.env" ps -a >&2
+
+        local -a compose_services=()
+        mapfile -t compose_services < <(podman compose -f "$STACK_PATH/compose.yml" --env-file "$STACK_PATH/.env" config --services 2>/dev/null)
+
+        if [[ ${#compose_services[@]} -eq 0 ]]; then
+            mapfile -t compose_services < <(podman compose -f "$STACK_PATH/compose.yml" --env-file "$STACK_PATH/.env" ps --services 2>/dev/null)
+        fi
+
+        if [[ ${#compose_services[@]} -eq 0 ]]; then
+            echo "[!] Could not discover compose services for targeted log collection" >&2
+        else
+            for service in "${compose_services[@]}"; do
+                echo "----- recent logs: ${service} -----" >&2
+                podman compose -f "$STACK_PATH/compose.yml" --env-file "$STACK_PATH/.env" logs --tail 120 "$service" >&2
+            done
+        fi
+    fi
+
+    set -e
+}
+
+on_error() {
+    local exit_code="$?"
+    print_failure_diagnostics "$exit_code"
+    exit "$exit_code"
+}
+
+on_cancel() {
+    local signal="$1"
+    echo "[!] Deployment cancelled by signal $signal. Cleaning up..." >&2
+    set +e
+    if command -v systemctl > /dev/null 2>&1; then
+        systemctl --user stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+    fi
+    exit 130
+}
+
+trap on_error ERR
+trap 'on_cancel SIGINT' INT
+trap 'on_cancel SIGTERM' TERM
+trap 'on_cancel SIGHUP' HUP
+
+run_cleanup() {
+    if [[ "$ENABLE_CLEANUP" != "1" ]]; then
+        echo "[*] Cleanup skipped (ENABLE_CLEANUP=$ENABLE_CLEANUP)"
+        return 0
+    fi
+
+    echo "[*] Running safe Podman cleanup"
+    podman system df || true
+    podman image prune -f --filter "until=$IMAGE_PRUNE_UNTIL" || echo "[!] Warning: image prune failed"
+    podman container prune -f --filter "until=$CONTAINER_PRUNE_UNTIL" || echo "[!] Warning: container prune failed"
+    podman system df || true
+}
+
+run_cleanup_with_lock() {
+    local lock_file="/tmp/ci-deploy-podman-cleanup-${CURRENT_USER}.lock"
+    if command -v flock > /dev/null 2>&1; then
+        exec 9>"$lock_file"
+        if flock -n 9; then
+            run_cleanup
+        else
+            echo "[*] Cleanup lock busy, skipping cleanup"
+        fi
+    else
+        run_cleanup
+    fi
+}
+
+if [[ $# -gt 2 || $# -lt 1 ]]; then
+    echo "Usage: ci-deploy-homelab-llm <ghcr_pat> [ghcr_username]" >&2
+    exit 1
+fi
+
+GHCR_PAT="$1"
+GHCR_USERNAME="${GHCR_USERNAME:-${2:-${CI_DEPLOY_GHCR_USERNAME:-}}}"
+
+if [[ -z "$GHCR_USERNAME" ]]; then
+    echo "Error: GHCR username missing. Set GHCR_USERNAME in the environment, CI_DEPLOY_GHCR_USERNAME in /etc/default/ci-deploy, or pass it as the second argument." >&2
+    exit 1
+fi
+
+# Ensure this script is executed as the rootless podman user.
+if [[ "$CURRENT_UID" -eq 0 ]]; then
+    echo "Error: This script must run as a non-root user with a rootless Podman session" >&2
+    exit 1
+fi
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+
+# Ensure stack directory exists
+if [[ ! -d "$STACK_PATH" ]]; then
+    echo "Error: Stack path not found at $STACK_PATH" >&2
+    exit 1
+fi
+
+# Write environment from stdin to .env file
+echo "[*] Writing environment variables to $STACK_PATH/.env"
+cat > "$STACK_PATH/.env"
+
+render_secret_configs() {
+    local env_file="$STACK_PATH/.env"
+    local fallback_env_file="$(dirname "$STACK_PATH")/llm-stack.previous/.env"
+    local -a template_files=(
+        "$STACK_PATH/searxng/settings.yml"
+        "$STACK_PATH/mcpo/config.json"
+        "$STACK_PATH/openclaw_data/openclaw.json"
+    )
+    local -a discovered_vars=()
+    local var_name
+    local target_file
+
+    require_var() {
+        local var_name="$1"
+        if [[ -z "${!var_name:-}" ]]; then
+            echo "Error: Missing required variable $var_name in $env_file" >&2
+            exit 1
+        fi
+    }
+
+    load_env_var() {
+        local var_name="$1"
+        local raw_value
+        raw_value="$(awk -F= -v key="$var_name" '$1==key { print substr($0, index($0, "=")+1); found=1; exit } END { if (found==0) print "__MISSING__" }' "$env_file")"
+
+        if [[ "$raw_value" == "__MISSING__" && -f "$fallback_env_file" ]]; then
+            raw_value="$(awk -F= -v key="$var_name" '$1==key { print substr($0, index($0, "=")+1); found=1; exit } END { if (found==0) print "__MISSING__" }' "$fallback_env_file")"
+        fi
+
+        if [[ "$raw_value" == "__MISSING__" ]]; then
+            echo "Error: Missing required variable $var_name in $env_file (and fallback $fallback_env_file)" >&2
+            exit 1
+        fi
+
+        raw_value="${raw_value%$'\r'}"
+
+        if [[ ${#raw_value} -ge 2 && "${raw_value:0:1}" == '"' && "${raw_value: -1}" == '"' ]]; then
+            raw_value="${raw_value:1:${#raw_value}-2}"
+        elif [[ ${#raw_value} -ge 2 && "${raw_value:0:1}" == "'" && "${raw_value: -1}" == "'" ]]; then
+            raw_value="${raw_value:1:${#raw_value}-2}"
+        fi
+
+        printf -v "$var_name" '%s' "$raw_value"
+    }
+
+    # Escape replacement values for sed substitution.
+    sed_escape() {
+        printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'
+    }
+
+    apply_template() {
+        local target_file="$1"
+        local var_name="$2"
+        local escaped_value
+
+        escaped_value="$(sed_escape "${!var_name}")"
+        sed -i "s|\\\${${var_name}}|${escaped_value}|g" "$target_file"
+    }
+
+    # Pass 1: discover all ${VAR_NAME} placeholders in template files.
+    mapfile -t discovered_vars < <(
+        grep -hEo '\$\{[A-Za-z_][A-Za-z0-9_]*\}' "${template_files[@]}" |
+        sed -E 's/^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/\1/' |
+        sort -u
+    )
+
+    if [[ ${#discovered_vars[@]} -eq 0 ]]; then
+        echo "[*] No template placeholders found in stack config files"
+        return 0
+    fi
+
+    # Pass 2: load values from .env and apply replacements.
+    for var_name in "${discovered_vars[@]}"; do
+        load_env_var "$var_name"
+        require_var "$var_name"
+    done
+
+    for target_file in "${template_files[@]}"; do
+        for var_name in "${discovered_vars[@]}"; do
+            apply_template "$target_file" "$var_name"
+        done
+    done
+}
+
+render_secret_configs
+
+# Synchronize models.yaml registry with physical host GGUF storage
+sync_models_registry() {
+    local sync_script="$STACK_PATH/llama-server/sync_models_yaml.py"
+    local master_models_file="$STACK_PATH/llama-server/models.yaml"
+    local venv_python="$HOME/.local/share/llm-stack/llama-server/venv/bin/python3"
+    local models_dir="${LLM_STACK_DATA_ROOT:-$HOME/.local/share/llm-stack}/llamacpp"
+    local dest_models_file="$models_dir/models.yaml"
+
+    if [[ -f "$sync_script" && -f "$master_models_file" ]]; then
+        echo "[*] Synchronizing master models.yaml with host GGUF storage"
+        mkdir -p "$models_dir"
+        if [[ -x "$venv_python" ]]; then
+            "$venv_python" "$sync_script" \
+                --source "$master_models_file" \
+                --models-dir "$models_dir" \
+                --dest "$dest_models_file" || true
+        elif command -v python3 > /dev/null 2>&1; then
+            python3 "$sync_script" \
+                --source "$master_models_file" \
+                --models-dir "$models_dir" \
+                --dest "$dest_models_file" || true
+        fi
+    fi
+}
+
+sync_models_registry
+
+# Authenticate to GHCR
+echo "[*] Authenticating to GHCR"
+echo "$GHCR_PAT" | podman login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+echo "$GHCR_PAT" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+
+# Pull private GHCR images directly. This avoids auth mismatches when
+# 'podman compose' delegates to docker-compose provider on some hosts
+# (login to docker needed).
+podman compose -f "$STACK_PATH/compose.yml" --env-file "$STACK_PATH/.env" pull
+
+# Clean up any stale or orphan containers before service restart
+echo "[*] Ensuring clean container state before service restart"
+podman compose -f "$STACK_PATH/compose.yml" --env-file "$STACK_PATH/.env" down --timeout 15 || true
+
+# Switch to user session and restart systemd service
+echo "[*] Restarting user-scoped systemd service: $SERVICE_NAME"
+systemctl --user daemon-reload
+if command -v timeout > /dev/null 2>&1; then
+    timeout "$SERVICE_RESTART_TIMEOUT" systemctl --user restart "$SERVICE_NAME"
+else
+    systemctl --user restart "$SERVICE_NAME"
+fi
+
+# Wait brief moment for service startup
+sleep 2
+
+# Verify service is active
+echo "[*] Verifying service health"
+if systemctl --user is-active "$SERVICE_NAME" > /dev/null 2>&1; then
+    echo "[✓] Service $SERVICE_NAME is active and healthy"
+    run_cleanup_with_lock || true
+    exit 0
+else
+    echo "[✗] Service $SERVICE_NAME failed health check" >&2
+    print_failure_diagnostics 1
+    exit 1
+fi

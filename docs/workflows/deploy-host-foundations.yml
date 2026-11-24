@@ -1,0 +1,163 @@
+name: Deploy Host Foundations (Units & Scripts)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "ci-deploy-scripts/**"
+      - "systemd-units-docker/**"
+      - ".github/workflows/deploy-host-foundations.yml"
+  workflow_dispatch:
+    inputs:
+      skip_deploy_tests:
+        description: "Skip deploy-script tests for this manual run"
+        type: boolean
+        required: false
+        default: false
+      target_host:
+        description: "Target host to deploy foundations to"
+        type: choice
+        options:
+          - "all"
+          - "vps-docker"
+          - "homelab-docker"
+          - "homelab-podman"
+        default: "all"
+
+jobs:
+  verify-deploy-scripts:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == false }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/run-deploy-script-tests
+
+  deploy-vps-docker:
+    needs: verify-deploy-scripts
+    if: |
+      always() &&
+      (github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == true || needs.verify-deploy-scripts.result == 'success') &&
+      (github.event_name != 'workflow_dispatch' || inputs.target_host == 'all' || inputs.target_host == 'vps-docker')
+    runs-on: [self-hosted, vps-docker]
+    env:
+      VPS_SSH_USER: ${{ secrets.VPS_SSH_USER }}
+      VPS_SSH_HOST: ${{ vars.VPS_SSH_HOST }}
+      VPS_SSH_PORT: ${{ vars.VPS_SSH_PORT }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Stage VPS Foundation Files
+        run: |
+          set -euo pipefail
+          rm -rf ./tmp-vps-staging
+          mkdir -p ./tmp-vps-staging/units ./tmp-vps-staging/scripts ./tmp-vps-staging/defaults
+          cp systemd-units-docker/vps-proxy.service ./tmp-vps-staging/units/
+          cp systemd-units-docker/vps-proxy-ufw-docker-rules.service ./tmp-vps-staging/units/
+          cp systemd-units-docker/vps-logging.service ./tmp-vps-staging/units/
+          cp ci-deploy-scripts/ci-deploy-vps-proxy ./tmp-vps-staging/scripts/
+          cp ci-deploy-scripts/ci-deploy-vps-logging ./tmp-vps-staging/scripts/
+          cp ci-deploy-scripts/ci-update-host-foundations ./tmp-vps-staging/scripts/
+          cp ci-deploy-scripts/ci-deploy.defaults ./tmp-vps-staging/defaults/
+
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.VPS_SSH_USER }}
+          ssh-host: ${{ env.VPS_SSH_HOST }}
+          ssh-port: ${{ env.VPS_SSH_PORT }}
+          local-path: ./tmp-vps-staging/
+          remote-directory: /var/tmp/ci-deploy/vps/host-foundations
+
+      - uses: ./.github/actions/run-authorized-ssh-script
+        with:
+          ssh-user: ${{ env.VPS_SSH_USER }}
+          ssh-host: ${{ env.VPS_SSH_HOST }}
+          ssh-port: ${{ env.VPS_SSH_PORT }}
+          remote-command: sudo /usr/local/sbin/ci-update-host-foundations /var/tmp/ci-deploy/vps/host-foundations
+
+  deploy-homelab-docker:
+    needs: verify-deploy-scripts
+    if: |
+      always() &&
+      (github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == true || needs.verify-deploy-scripts.result == 'success') &&
+      (github.event_name != 'workflow_dispatch' || inputs.target_host == 'all' || inputs.target_host == 'homelab-docker')
+    runs-on: [self-hosted, homelab-docker]
+    env:
+      HOMELAB_DOCKER_SSH_USER: ${{ secrets.HOMELAB_DOCKER_SSH_USER }}
+      HOMELAB_DOCKER_SSH_HOST: ${{ vars.HOMELAB_DOCKER_SSH_HOST }}
+      HOMELAB_DOCKER_SSH_PORT: ${{ vars.HOMELAB_DOCKER_SSH_PORT }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Stage Homelab Docker Foundation Files
+        run: |
+          set -euo pipefail
+          rm -rf ./tmp-homelab-staging
+          mkdir -p ./tmp-homelab-staging/units ./tmp-homelab-staging/scripts ./tmp-homelab-staging/defaults
+          cp systemd-units-docker/homelab-logging.service ./tmp-homelab-staging/units/
+          cp ci-deploy-scripts/ci-deploy-homelab-logging ./tmp-homelab-staging/scripts/
+          cp ci-deploy-scripts/ci-update-host-foundations ./tmp-homelab-staging/scripts/
+          cp ci-deploy-scripts/ci-deploy.defaults ./tmp-homelab-staging/defaults/
+
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.HOMELAB_DOCKER_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_DOCKER_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_DOCKER_SSH_PORT }}
+          local-path: ./tmp-homelab-staging/
+          remote-directory: /var/tmp/ci-deploy/homelab-docker/host-foundations
+
+      - uses: ./.github/actions/run-authorized-ssh-script
+        with:
+          ssh-user: ${{ env.HOMELAB_DOCKER_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_DOCKER_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_DOCKER_SSH_PORT }}
+          remote-command: sudo /usr/local/sbin/ci-update-host-foundations /var/tmp/ci-deploy/homelab-docker/host-foundations
+
+  deploy-homelab-podman:
+    needs: verify-deploy-scripts
+    if: |
+      always() &&
+      (github.event_name != 'workflow_dispatch' || inputs.skip_deploy_tests == true || needs.verify-deploy-scripts.result == 'success') &&
+      (github.event_name != 'workflow_dispatch' || inputs.target_host == 'all' || inputs.target_host == 'homelab-podman')
+    runs-on: [self-hosted, homelab-podman]
+    env:
+      HOMELAB_PODMAN_SSH_USER: ${{ secrets.HOMELAB_PODMAN_SSH_USER }}
+      HOMELAB_PODMAN_SSH_HOST: ${{ vars.HOMELAB_PODMAN_SSH_HOST }}
+      HOMELAB_PODMAN_SSH_PORT: ${{ vars.HOMELAB_PODMAN_SSH_PORT }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Validate Podman deploy user
+        run: |
+          test -n "$HOMELAB_PODMAN_SSH_USER"
+
+      - name: Stage Homelab Podman Foundation Files
+        run: |
+          set -euo pipefail
+          rm -rf ./tmp-podman-staging
+          mkdir -p ./tmp-podman-staging/units ./tmp-podman-staging/scripts
+          cp systemd-units-docker/llm-compose.service ./tmp-podman-staging/units/
+          cp ci-deploy-scripts/ci-deploy-homelab-llm ./tmp-podman-staging/scripts/
+          cp ci-deploy-scripts/ci-deploy-homelab-llm-agent-update ./tmp-podman-staging/scripts/
+          cp ci-deploy-scripts/ci-update-host-foundations ./tmp-podman-staging/scripts/
+
+      - uses: ./.github/actions/sync-rsync-path
+        with:
+          ssh-user: ${{ env.HOMELAB_PODMAN_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_PODMAN_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_PODMAN_SSH_PORT }}
+          local-path: ./tmp-podman-staging/
+          remote-directory: ~/.local/share/ci-deploy/host-foundations
+
+      - uses: ./.github/actions/run-authorized-ssh-script
+        with:
+          ssh-user: ${{ env.HOMELAB_PODMAN_SSH_USER }}
+          ssh-host: ${{ env.HOMELAB_PODMAN_SSH_HOST }}
+          ssh-port: ${{ env.HOMELAB_PODMAN_SSH_PORT }}
+          remote-command: ~/.local/share/ci-deploy/host-foundations/scripts/ci-update-host-foundations --user ~/.local/share/ci-deploy/host-foundations
