@@ -4,9 +4,9 @@
 > **Archived Repository**: This repository is a sanitized, read-only archive of the retired v1 homelab setup (Docker Compose + rootless Podman + Nginx/Kong/Authelia/CrowdSec on bare-metal Linux and a single VPS).
 > It has been superseded by a declarative Proxmox VE + K3s GitOps architecture.
 
----
+A self-hosted homelab as it ran in production: a public VPS reverse proxy with SSO and intrusion detection, connected over WireGuard to a home server running local LLMs and central monitoring, all deployed through GitHub Actions.
 
-# Homelab Infrastructure
+Published as a reference for ideas and examples. It is not maintained, and domains, users and image names are placeholders, so it won't run as is.
 
 Infrastructure-as-code repository for a mixed Docker + Podman environment across:
 
@@ -127,3 +127,7 @@ Reason: they include the self-hosted runners used by automation, so updates are 
 
 - Replace placeholder values and templates before production use.
 - Keep secrets out of versioned files; prefer environment payloads and host-side rendering.
+
+## License
+
+The files in this repository are released under the [MIT License](LICENSE). The third-party software the stacks use keeps its own licenses.
